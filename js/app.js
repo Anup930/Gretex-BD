@@ -64,6 +64,12 @@ const App = (function () {
       hideLoginScreen();
       updateSidebarVisibility();
 
+      // Show immediate loader in #view-container so refresh is NEVER a blank screen
+      let bootContainer = document.getElementById("view-container");
+      if (bootContainer) {
+        bootContainer.innerHTML = getSmartLoadingHtml("Loading your workspace...");
+      }
+
       // Initialize encrypted data engine for existing session (page refresh / F5)
       let user = BillDeskAuth.getCurrentUser();
       if (user && typeof CryptoStore !== "undefined") {
@@ -652,25 +658,36 @@ const App = (function () {
       }
     });
 
-    // Render component with guaranteed 1-second loader animation
+    // Render component immediately when DataStore is ready (no artificial 1s blank delay)
     let container = document.getElementById("view-container");
     if (container) {
-      container.innerHTML = getSmartLoadingHtml();
-      
-      // Enforce 1-second loading delay even when data is loaded from localStorage
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      // Ensure user hasn't switched views during the 1-second delay
-      if (currentView === viewName) {
-        await VIEWS[viewName].render(container);
+      let hasStore = typeof BillDeskDataStore !== "undefined" && BillDeskDataStore.isLoaded;
+      if (!hasStore) {
+        container.innerHTML = getSmartLoadingHtml("Loading view...");
+      }
+      try {
+        if (currentView === viewName) {
+          await VIEWS[viewName].render(container);
+        }
+      } catch (err) {
+        console.error("View render error (" + viewName + "):", err);
+        container.innerHTML = `
+          <div class="rec-empty-state" style="margin:2rem auto; max-width:520px;">
+            <div class="rec-empty-icon">⚠️</div>
+            <h3>Unable to load view</h3>
+            <p>${DashboardComponent.escapeHtml(err.message || "Unexpected error")}</p>
+            <button class="btn btn-primary" style="margin-top:0.75rem;" onclick="App.refreshCurrentView()">🔄 Retry</button>
+          </div>
+        `;
       }
     }
   }
 
-  function getSmartLoadingHtml() {
+  function getSmartLoadingHtml(label = "") {
     return `
-      <div class="smart-loading-container">
+      <div class="smart-loading-container" style="flex-direction:column; gap:1rem;">
         <div class="loader"></div>
+        ${label ? `<div style="font-size:0.82rem; color:#94a3b8; font-weight:600;">${label}</div>` : ""}
       </div>
     `;
   }
@@ -678,8 +695,7 @@ const App = (function () {
   async function refreshCurrentView() {
     let container = document.getElementById("view-container");
     if (container && VIEWS[currentView]) {
-      container.innerHTML = getSmartLoadingHtml();
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      container.innerHTML = getSmartLoadingHtml("Refreshing...");
       await VIEWS[currentView].render(container);
     }
   }
