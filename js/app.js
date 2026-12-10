@@ -20,7 +20,39 @@ const App = (function () {
     audit: AuditComponent
   };
 
+  const VIEW_TITLES = {
+    dashboard: "Home Dashboard",
+    recurring: "Recurring Register",
+    operator: "Operator Tasks",
+    approval: "Approval Workbench",
+    payment: "Payment Queue",
+    reports: "Reports",
+    era_ai: "Era AI Copilot",
+    fund_report: "Daily Fund Report",
+    admin: "Masters & Access",
+    audit: "Audit Trail & Search"
+  };
+
+  function initSidebarState() {
+    let saved = null;
+    try { saved = localStorage.getItem("billdesk_sidebar_collapsed"); } catch (e) {}
+    // Default minimized (collapsed) unless explicitly maximized by user
+    if (saved === "false") {
+      document.body.classList.remove("sidebar-collapsed");
+    } else {
+      document.body.classList.add("sidebar-collapsed");
+    }
+  }
+
+  function toggleSidebar() {
+    let isCollapsed = document.body.classList.toggle("sidebar-collapsed");
+    try {
+      localStorage.setItem("billdesk_sidebar_collapsed", isCollapsed ? "true" : "false");
+    } catch (e) {}
+  }
+
   async function init() {
+    initSidebarState();
     updateUserInfo();
     updateEnvIndicator();
     bindNavEvents();
@@ -55,6 +87,7 @@ const App = (function () {
         navigateToDefaultView();
       }
       startSyncCountdown();
+      if (typeof BillDeskNotifications !== "undefined") BillDeskNotifications.refresh();
     }
 
     // Subscribe to DataStore sync events for UI indicators
@@ -68,6 +101,7 @@ const App = (function () {
           if (label) label.textContent = "Syncing...";
         } else if (event === "sync_success") {
           resetSyncCountdown();
+          if (typeof BillDeskNotifications !== "undefined") BillDeskNotifications.refresh();
           if (dot) dot.style.backgroundColor = "#10b981";
           if (label) label.textContent = "Live Backend";
           if (payload && !payload.silent) {
@@ -600,6 +634,8 @@ const App = (function () {
     }
 
     currentView = viewName;
+    let titleEl = document.getElementById("header-page-title");
+    if (titleEl) titleEl.textContent = VIEW_TITLES[viewName] || "BillDesk";
     try {
       localStorage.setItem("billdesk_active_view", viewName);
       if ((location.hash || "").replace(/^#\/?/, "") !== viewName) {
@@ -882,8 +918,9 @@ const App = (function () {
     }, 4000);
   }
 
-  return {
+    return {
     init: init,
+    toggleSidebar: toggleSidebar,
     navigateTo: navigateTo,
     refreshCurrentView: refreshCurrentView,
     updateUserInfo: updateUserInfo,
@@ -898,6 +935,550 @@ const App = (function () {
     closeModal: closeModal,
     showToast: showToast
   };
+})();
+
+// Shared Smart UI Engine (Smart Operator Search, 3D Card Hover Tilt/Spotlight, Pagination)
+const BillDeskSmartUI = (function () {
+  function parseNumber(raw) {
+    if (raw === null || raw === undefined) return NaN;
+    let s = String(raw).trim().replace(/[,₹\s]/g, "").toLowerCase();
+    let mult = 1;
+    if (s.endsWith("cr")) { mult = 10000000; s = s.slice(0, -2); }
+    else if (s.endsWith("lakh")) { mult = 100000; s = s.slice(0, -4); }
+    else if (s.endsWith("lac")) { mult = 100000; s = s.slice(0, -3); }
+    else if (s.endsWith("l")) { mult = 100000; s = s.slice(0, -1); }
+    else if (s.endsWith("k")) { mult = 1000; s = s.slice(0, -1); }
+    else if (s.endsWith("m")) { mult = 1000000; s = s.slice(0, -1); }
+    if (!s || isNaN(Number(s))) return NaN;
+    return Number(s) * mult;
+  }
+
+  function compareNumbers(actual, op, target) {
+    if (isNaN(actual) || isNaN(target)) return false;
+    switch (op) {
+      case ">": return actual > target;
+      case "<": return actual < target;
+      case ">=": return actual >= target;
+      case "<=": return actual <= target;
+      case "=": return actual === target;
+      case "<>":
+      case "!=": return actual !== target;
+      default: return false;
+    }
+  }
+
+  function parseQuery(raw, fieldAliases = {}, defaultNumField = "amount") {
+    let input = (raw || "").trim();
+    let conditions = [];
+    let textTokens = [];
+    if (!input) return { conditions, textTokens };
+
+    let resolveField = (f) => {
+      if (!f) return "auto";
+      let k = f.toLowerCase();
+      return fieldAliases[k] || k;
+    };
+
+    let consumed = input;
+    let rangeRe = /(?:([a-zA-Z]+)\s*[:=]?\s*)?([₹\d.,]+[kKmMlL]?(?:akh|ac|r)?)\s*\.\.\s*([₹\d.,]+[kKmMlL]?(?:akh|ac|r)?)/g;
+    consumed = consumed.replace(rangeRe, (full, fieldRaw, minRaw, maxRaw) => {
+      let minV = parseNumber(minRaw);
+      let maxV = parseNumber(maxRaw);
+      if (!isNaN(minV) && !isNaN(maxV)) {
+        let field = fieldRaw ? resolveField(fieldRaw) : defaultNumField;
+        if (field === "auto") field = defaultNumField;
+        conditions.push({ type: "range", field, min: Math.min(minV, maxV), max: Math.max(minV, maxV), label: `${field} ${minRaw}..${maxRaw}` });
+        return " ";
+      }
+      return full;
+    });
+
+    let opRe = /(?:([a-zA-Z]+)\s+)?(>=|<=|<>|!=|>|<|=)\s*("[^"]+"|[^\s,;]+)/g;
+    consumed = consumed.replace(opRe, (full, fieldRaw, op, valRaw) => {
+      let cleanVal = valRaw.replace(/^"|"$/g, "").trim();
+      if (!cleanVal) return " ";
+      let field = fieldRaw ? resolveField(fieldRaw) : "auto";
+      let numVal = parseNumber(cleanVal);
+      let isNum = !isNaN(numVal);
+      if (field === "auto") field = isNum ? defaultNumField : "any";
+      let dispVal = (isNum && field === defaultNumField) ? "₹" + numVal.toLocaleString("en-IN") : cleanVal;
+      conditions.push({
+        type: "cmp",
+        field,
+        op,
+        rawVal: cleanVal.toLowerCase(),
+        numVal,
+        isNum,
+        label: `${field !== "any" ? field + " " : ""}${op} ${dispVal}`
+      });
+      return " ";
+    });
+
+    let wordRe = /"([^"]+)"|([^\s,;]+)/g;
+    let m;
+    while ((m = wordRe.exec(consumed)) !== null) {
+      let tok = (m[1] || m[2] || "").trim();
+      if (!tok || /^(>=|<=|<>|!=|>|<|=)$/.test(tok)) continue;
+      textTokens.push(tok.toLowerCase());
+    }
+    return { conditions, textTokens };
+  }
+
+  function matchesQuery(parsed, numFields, textFields, allText) {
+    let lowerAll = (allText || "").toLowerCase();
+    for (let cond of parsed.conditions) {
+      if (cond.type === "range") {
+        let val = numFields[cond.field];
+        if (val === undefined || val < cond.min || val > cond.max) return false;
+        continue;
+      }
+      if (cond.isNum && numFields[cond.field] !== undefined) {
+        if (!compareNumbers(numFields[cond.field], cond.op, cond.numVal)) return false;
+        continue;
+      }
+      let targetStr = cond.field !== "any" && textFields[cond.field] !== undefined
+        ? String(textFields[cond.field] || "").toLowerCase()
+        : lowerAll;
+
+      if (cond.op === "<>" || cond.op === "!=") {
+        if (targetStr.includes(cond.rawVal)) return false;
+      } else if (cond.op === "=") {
+        let candidates = cond.field !== "any" && textFields[cond.field] !== undefined
+          ? [targetStr]
+          : Object.values(textFields).filter(Boolean).map(v => String(v).toLowerCase());
+        let matchedExact = candidates.some(x => x === cond.rawVal) || targetStr.split(/\s+/).includes(cond.rawVal);
+        if (!matchedExact) return false;
+      }
+    }
+    for (let tok of parsed.textTokens) {
+      if (!lowerAll.includes(tok)) return false;
+    }
+    return true;
+  }
+
+  function bindCardHover(containerId) {
+    let grid = document.getElementById(containerId);
+    if (!grid || grid.dataset.hoverBound === "true") return;
+    grid.dataset.hoverBound = "true";
+
+    grid.addEventListener("mousemove", function (e) {
+      let card = e.target.closest(".rec-3d-card");
+      if (!card) return;
+      let rect = card.getBoundingClientRect();
+      let x = e.clientX - rect.left;
+      let y = e.clientY - rect.top;
+      card.style.setProperty("--mouse-x", ((x / rect.width) * 100).toFixed(1) + "%");
+      card.style.setProperty("--mouse-y", ((y / rect.height) * 100).toFixed(1) + "%");
+      card.style.setProperty("--tilt-x", ((0.5 - (y / rect.height)) * 8).toFixed(2) + "deg");
+      card.style.setProperty("--tilt-y", (((x / rect.width) - 0.5) * 10).toFixed(2) + "deg");
+    });
+
+    grid.addEventListener("mouseleave", function () {
+      grid.querySelectorAll(".rec-3d-card").forEach(c => {
+        c.style.removeProperty("--tilt-x");
+        c.style.removeProperty("--tilt-y");
+      });
+    });
+
+    grid.addEventListener("mouseout", function (e) {
+      let card = e.target.closest(".rec-3d-card");
+      if (card && !card.contains(e.relatedTarget)) {
+        card.style.removeProperty("--tilt-x");
+        card.style.removeProperty("--tilt-y");
+      }
+    });
+  }
+
+  function renderPagination(barId, total, currentPage, totalPages, pageSize, onPageFnName) {
+    let bar = document.getElementById(barId);
+    if (!bar) return;
+    if (total === 0 || pageSize === "all" || totalPages <= 1) {
+      bar.innerHTML = "";
+      return;
+    }
+    let pages = [];
+    if (totalPages <= 7) {
+      for (let i = 1; i <= totalPages; i++) pages.push(i);
+    } else {
+      pages.push(1);
+      if (currentPage > 3) pages.push("...");
+      let start = Math.max(2, currentPage - 1);
+      let end = Math.min(totalPages - 1, currentPage + 1);
+      for (let i = start; i <= end; i++) pages.push(i);
+      if (currentPage < totalPages - 2) pages.push("...");
+      pages.push(totalPages);
+    }
+    bar.innerHTML = `
+      <div class="rec-page-info">Page <strong>${currentPage}</strong> of <strong>${totalPages}</strong></div>
+      <div class="rec-page-controls">
+        <button type="button" class="rec-page-btn" ${currentPage <= 1 ? "disabled" : ""} onclick="${onPageFnName}(${currentPage - 1})">‹ Prev</button>
+        ${pages.map(p => p === "..."
+          ? `<span class="rec-page-ellipsis">…</span>`
+          : `<button type="button" class="rec-page-btn ${p === currentPage ? "active" : ""}" onclick="${onPageFnName}(${p})">${p}</button>`
+        ).join("")}
+        <button type="button" class="rec-page-btn" ${currentPage >= totalPages ? "disabled" : ""} onclick="${onPageFnName}(${currentPage + 1})">Next ›</button>
+      </div>
+    `;
+  }
+
+  function renderMetaPills(metaId, total, startIdx, endIdx, viewMode, parsed, unitLabel) {
+    let metaEl = document.getElementById(metaId);
+    if (!metaEl) return;
+    let activeBadges = [
+      ...parsed.conditions.map(c => `<span class="rec-parsed-pill is-op">⚡ ${DashboardComponent.escapeHtml(c.label)}</span>`),
+      ...parsed.textTokens.map(t => `<span class="rec-parsed-pill is-txt">🔎 "${DashboardComponent.escapeHtml(t)}"</span>`)
+    ].join("");
+    if (total === 0) {
+      metaEl.innerHTML = `<div class="rec-meta-left"><span class="rec-meta-pill">0 ${unitLabel} matched</span>${activeBadges}</div>`;
+    } else {
+      metaEl.innerHTML = `
+        <div class="rec-meta-left">
+          <span class="rec-meta-pill">Showing <strong>${startIdx + 1}–${endIdx}</strong> of <strong>${total}</strong> ${unitLabel}</span>
+          ${activeBadges}
+        </div>
+        <span class="rec-meta-hint">${viewMode === "card" ? "✨ 3D Aurora Card View" : "📊 Colorful Table View"}</span>
+      `;
+    }
+  }
+
+  return {
+    parseQuery,
+    matchesQuery,
+    bindCardHover,
+    renderPagination,
+    renderMetaPills
+  };
+})();
+
+// Global Cmd+K Command Palette
+const BillDeskCommandPalette = (function () {
+  let activeIndex = 0;
+  let currentItems = [];
+
+  const NAV_ITEMS = [
+    { group: "Navigate", icon: "🏠", title: "Home Dashboard", sub: "3D Command Cockpit & Pipeline", action: () => App.navigateTo("dashboard") },
+    { group: "Navigate", icon: "🔄", title: "Recurring Register", sub: "Master schedules & cycle rules", action: () => App.navigateTo("recurring") },
+    { group: "Navigate", icon: "📝", title: "Operator Tasks", sub: "Bill entries & invoice uploads", action: () => App.navigateTo("operator") },
+    { group: "Navigate", icon: "🛡️", title: "Approval Workbench", sub: "Review & approve pending bills", action: () => App.navigateTo("approval") },
+    { group: "Navigate", icon: "💳", title: "Payment Queue", sub: "Maker-Checker & bank payouts", action: () => App.navigateTo("payment") },
+    { group: "Navigate", icon: "📊", title: "Reports", sub: "12 Executive Reports & Excel/Deck", action: () => App.navigateTo("reports") },
+    { group: "Navigate", icon: "✨", title: "Era AI Copilot", sub: "Ask Gemini about treasury & spend", action: () => App.navigateTo("era_ai") },
+    { group: "Navigate", icon: "🏦", title: "Daily Fund Report", sub: "Liquidity, aging & shortfall plan", action: () => App.navigateTo("fund_report") },
+    { group: "Navigate", icon: "⚙️", title: "Masters & Access", sub: "Users, roles, companies, banks", action: () => App.navigateTo("admin") },
+    { group: "Navigate", icon: "📜", title: "Audit Trail & Search", sub: "Immutable system activity logs", action: () => App.navigateTo("audit") },
+    { group: "Quick Action", icon: "📅", title: "Open Payment Due Calendar", sub: "Monthly due dates & outflow heatmap", action: () => BillDeskCalendar.open() },
+    { group: "Quick Action", icon: "🔄", title: "Force Cloud Sync", sub: "Sync live Google Sheets data now", action: () => BillDeskDataStore.forceSync() }
+  ];
+
+  function open() {
+    if (!BillDeskAuth.isAuthenticated()) return;
+    let bd = document.getElementById("cmd-palette-backdrop");
+    let inp = document.getElementById("cmd-palette-input");
+    if (!bd || !inp) return;
+    bd.style.display = "flex";
+    inp.value = "";
+    activeIndex = 0;
+    search("");
+    setTimeout(() => inp.focus(), 20);
+  }
+
+  function close() {
+    let bd = document.getElementById("cmd-palette-backdrop");
+    if (bd) bd.style.display = "none";
+  }
+
+  function search(raw) {
+    let q = (raw || "").toLowerCase().trim();
+    let results = [];
+
+    // 1. Pages & Quick Actions
+    NAV_ITEMS.forEach(item => {
+      if (!q || (item.title + " " + item.sub + " " + item.group).toLowerCase().includes(q)) {
+        results.push(item);
+      }
+    });
+
+    // 2. Live Data (Bills & Recurring Schedules)
+    if (typeof BillDeskDataStore !== "undefined" && BillDeskDataStore.isLoaded) {
+      let data = BillDeskDataStore.getData();
+      let cycles = data.billCycles || [];
+      let schedules = data.recurringSchedules || [];
+
+      if (q) {
+        cycles.filter(c => [c.BillName, c.VendorName, c.CompanyName, c.Status].filter(Boolean).join(" ").toLowerCase().includes(q))
+          .slice(0, 6)
+          .forEach(c => {
+            let amt = (parseFloat(c.NetPayable) || parseFloat(c.ActualAmount) || parseFloat(c.ExpectedAmount) || 0).toLocaleString("en-IN");
+            results.push({
+              group: "Bill Cycle",
+              icon: "🧾",
+              title: `${c.BillName} — ₹${amt}`,
+              sub: `${c.VendorName || ""} • ${c.Status} • Due ${DashboardComponent.formatDate(c.DueDate)}`,
+              action: () => {
+                if (c.Status === "Incomplete" || c.Status === "ReadyForSubmission" || c.Status === "Returned") OperatorComponent.openBillModal(c.BillCycleID);
+                else if (c.Status === "PendingApproval") App.navigateTo("approval");
+                else if (c.Status === "Approved" || c.Status === "PartiallyPaid") PaymentComponent.openPayModal(c.BillCycleID);
+                else App.navigateTo("dashboard");
+              }
+            });
+          });
+
+        schedules.filter(s => [s.BillName, s.UniqueID, s.CityName].filter(Boolean).join(" ").toLowerCase().includes(q))
+          .slice(0, 5)
+          .forEach(s => {
+            results.push({
+              group: "Recurring Schedule",
+              icon: "⚡",
+              title: `${s.BillName} (${s.Frequency})`,
+              sub: `₹${(parseFloat(s.ExpectedAmount) || 0).toLocaleString("en-IN")} • ${s.UniqueID || s.ScheduleID}`,
+              action: () => App.navigateTo("recurring")
+            });
+          });
+      }
+    }
+
+    currentItems = results.slice(0, 14);
+    activeIndex = 0;
+    renderResults();
+  }
+
+  function renderResults() {
+    let box = document.getElementById("cmd-palette-results");
+    if (!box) return;
+    if (currentItems.length === 0) {
+      box.innerHTML = `<div style="padding:1.5rem; text-align:center; color:#64748b;">No matching commands, bills, or schedules.</div>`;
+      return;
+    }
+    box.innerHTML = currentItems.map((item, idx) => `
+      <button type="button" class="cmd-result-item ${idx === activeIndex ? "active" : ""}" onclick="BillDeskCommandPalette.run(${idx})">
+        <span class="cmd-item-icon">${item.icon}</span>
+        <div class="cmd-item-body">
+          <div class="cmd-item-title">${DashboardComponent.escapeHtml(item.title)}</div>
+          <div class="cmd-item-sub">${DashboardComponent.escapeHtml(item.sub)}</div>
+        </div>
+        <span class="cmd-item-group">${DashboardComponent.escapeHtml(item.group)}</span>
+      </button>
+    `).join("");
+  }
+
+  function run(idx) {
+    let item = currentItems[idx];
+    close();
+    if (item && typeof item.action === "function") item.action();
+  }
+
+  document.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      let bd = document.getElementById("cmd-palette-backdrop");
+      if (bd && bd.style.display === "flex") close();
+      else open();
+      return;
+    }
+    let bd = document.getElementById("cmd-palette-backdrop");
+    if (!bd || bd.style.display !== "flex") return;
+
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (currentItems.length) { activeIndex = (activeIndex + 1) % currentItems.length; renderResults(); }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (currentItems.length) { activeIndex = (activeIndex - 1 + currentItems.length) % currentItems.length; renderResults(); }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      run(activeIndex);
+    }
+  });
+
+  return { open, close, search, run };
+})();
+
+// Live Actionable Notification Bell
+const BillDeskNotifications = (function () {
+  function getAlerts() {
+    if (typeof BillDeskDataStore === "undefined" || !BillDeskDataStore.isLoaded) return [];
+    let data = BillDeskDataStore.getData();
+    let cycles = data.billCycles || [];
+    let attempts = data.paymentAttempts || [];
+    let todayStr = new Date().toISOString().slice(0, 10);
+
+    let overdue = cycles.filter(c => c.DueDate && c.DueDate < todayStr && c.Status !== "Paid" && c.Status !== "Rejected");
+    let returned = cycles.filter(c => c.Status === "Returned");
+    let pendingAppr = cycles.filter(c => c.Status === "PendingApproval");
+    let pendingConf = attempts.filter(a => a.ConfirmationState === "PendingConfirmation");
+    let incomplete = cycles.filter(c => c.Status === "Incomplete");
+
+    let alerts = [];
+    if (overdue.length > 0) alerts.push({ icon: "🔥", color: "#fb7185", title: `${overdue.length} Overdue Bills`, desc: "Past due date & unpaid — immediate action needed", view: "dashboard" });
+    if (returned.length > 0) alerts.push({ icon: "↩️", color: "#f43f5e", title: `${returned.length} Returned by Approver`, desc: "Needs correction & resubmission in Operator Tasks", view: "operator" });
+    if (pendingConf.length > 0) alerts.push({ icon: "🔐", color: "#fbbf24", title: `${pendingConf.length} Pending R-07 Confirmations`, desc: "Maker-Checker verification awaiting checker", view: "payment" });
+    if (pendingAppr.length > 0) alerts.push({ icon: "🛡️", color: "#a78bfa", title: `${pendingAppr.length} Bills Awaiting Approval`, desc: "Ready in Approval Workbench", view: "approval" });
+    if (incomplete.length > 0) alerts.push({ icon: "📝", color: "#38bdf8", title: `${incomplete.length} Incomplete Operator Entries`, desc: "Awaiting actual amount & invoice upload", view: "operator" });
+    return alerts;
+  }
+
+  function refresh() {
+    let badge = document.getElementById("hdr-notif-badge");
+    let alerts = getAlerts();
+    if (badge) {
+      badge.textContent = alerts.length;
+      badge.style.display = alerts.length > 0 ? "inline-flex" : "none";
+    }
+  }
+
+  function toggle() {
+    let dd = document.getElementById("hdr-notif-dropdown");
+    if (!dd) return;
+    if (dd.style.display === "block") {
+      dd.style.display = "none";
+      return;
+    }
+    let alerts = getAlerts();
+    dd.innerHTML = `
+      <div class="notif-dd-head">
+        <span>🔔 Actionable Alerts</span>
+        <span class="badge badge-pending">${alerts.length}</span>
+      </div>
+      <div class="notif-dd-list">
+        ${alerts.length === 0
+          ? `<div style="padding:1.25rem; text-align:center; color:#94a3b8; font-size:0.78rem;">🎉 All caught up! No urgent alerts.</div>`
+          : alerts.map(a => `
+              <button type="button" class="notif-dd-item" onclick="BillDeskNotifications.go('${a.view}')">
+                <span class="notif-dd-icon">${a.icon}</span>
+                <div>
+                  <div class="notif-dd-title" style="color:${a.color};">${DashboardComponent.escapeHtml(a.title)}</div>
+                  <div class="notif-dd-desc">${DashboardComponent.escapeHtml(a.desc)}</div>
+                </div>
+              </button>
+            `).join("")
+        }
+      </div>
+    `;
+    dd.style.display = "block";
+  }
+
+  function go(view) {
+    let dd = document.getElementById("hdr-notif-dropdown");
+    if (dd) dd.style.display = "none";
+    App.navigateTo(view);
+  }
+
+  document.addEventListener("click", function (e) {
+    let wrap = document.getElementById("hdr-notif-wrap");
+    let dd = document.getElementById("hdr-notif-dropdown");
+    if (wrap && dd && dd.style.display === "block" && !wrap.contains(e.target)) {
+      dd.style.display = "none";
+    }
+  });
+
+  return { refresh, toggle, go };
+})();
+
+// Interactive Monthly Payment Due Calendar Heatmap
+const BillDeskCalendar = (function () {
+  let currentMonthOffset = 0;
+
+  function open(offset = 0) {
+    currentMonthOffset = offset;
+    let mc = document.getElementById("modal-container");
+    if (!mc) return;
+    let now = new Date();
+    let targetDate = new Date(now.getFullYear(), now.getMonth() + currentMonthOffset, 1);
+    let year = targetDate.getFullYear();
+    let month = targetDate.getMonth();
+    let monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let firstDay = new Date(year, month, 1).getDay();
+    let daysInMonth = new Date(year, month + 1, 0).getDate();
+    let todayStr = now.toISOString().slice(0, 10);
+
+    let cycles = (typeof BillDeskDataStore !== "undefined" && BillDeskDataStore.isLoaded) ? (BillDeskDataStore.getData().billCycles || []) : [];
+    let byDay = {};
+    cycles.forEach(c => {
+      if (!c.DueDate) return;
+      let d = String(c.DueDate).slice(0, 10);
+      if (!byDay[d]) byDay[d] = [];
+      byDay[d].push(c);
+    });
+
+    let cells = [];
+    for (let i = 0; i < firstDay; i++) cells.push(`<div class="cal-cell is-empty"></div>`);
+    for (let d = 1; d <= daysInMonth; d++) {
+      let key = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      let list = byDay[key] || [];
+      let totalAmt = list.reduce((s, c) => s + (parseFloat(c.NetPayable) || parseFloat(c.ActualAmount) || parseFloat(c.ExpectedAmount) || 0), 0);
+      let hasOverdue = list.some(c => key < todayStr && c.Status !== "Paid" && c.Status !== "Rejected");
+      let allPaid = list.length > 0 && list.every(c => c.Status === "Paid");
+      let cls = list.length === 0 ? "" : (hasOverdue ? "has-overdue" : (allPaid ? "has-paid" : "has-due"));
+      let isToday = key === todayStr ? "is-today" : "";
+
+      cells.push(`
+        <button type="button" class="cal-cell ${cls} ${isToday}" onclick="BillDeskCalendar.selectDay('${key}')">
+          <div class="cal-day-num">${d}</div>
+          ${list.length > 0 ? `
+            <div class="cal-day-count">${list.length} bill${list.length > 1 ? "s" : ""}</div>
+            <div class="cal-day-amt">₹${totalAmt >= 1000 ? (totalAmt / 1000).toFixed(1) + "k" : totalAmt}</div>
+          ` : ""}
+        </button>
+      `);
+    }
+
+    mc.innerHTML = `
+      <div class="modal-backdrop active" id="calendar-modal" onclick="if(event.target===this) App.closeModal('calendar-modal')">
+        <div class="modal-dialog modal-lg" style="max-width:860px;">
+          <div class="modal-header" style="background:linear-gradient(135deg,#0f172a,#1e1b4b); border-bottom:1px solid rgba(56,189,248,0.25);">
+            <div>
+              <div class="modal-title" style="color:#ffffff;">📅 Payment Due Calendar Heatmap</div>
+              <div style="font-size:0.78rem; color:#94a3b8;">Click any highlighted date to inspect due bills &amp; jump to action.</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:0.5rem;">
+              <button type="button" class="btn btn-sm btn-secondary" onclick="BillDeskCalendar.open(${currentMonthOffset - 1})">‹</button>
+              <strong style="color:#38bdf8; min-width:130px; text-align:center;">${monthNames[month]} ${year}</strong>
+              <button type="button" class="btn btn-sm btn-secondary" onclick="BillDeskCalendar.open(${currentMonthOffset + 1})">›</button>
+              <button type="button" class="modal-close-btn" onclick="App.closeModal('calendar-modal')">&times;</button>
+            </div>
+          </div>
+          <div class="modal-body" style="padding:1.25rem;">
+            <div class="cal-weekdays">
+              <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+            </div>
+            <div class="cal-grid">${cells.join("")}</div>
+            <div id="cal-day-detail" class="cal-day-detail">Click a date with bills to see details.</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function selectDay(dateKey) {
+    let box = document.getElementById("cal-day-detail");
+    if (!box) return;
+    let cycles = (typeof BillDeskDataStore !== "undefined" && BillDeskDataStore.isLoaded) ? (BillDeskDataStore.getData().billCycles || []) : [];
+    let list = cycles.filter(c => String(c.DueDate || "").slice(0, 10) === dateKey);
+    if (list.length === 0) {
+      box.innerHTML = `<span style="color:#94a3b8;">No bills due on ${DashboardComponent.formatDate(dateKey)}.</span>`;
+      return;
+    }
+    box.innerHTML = `
+      <div style="font-weight:700; color:#38bdf8; margin-bottom:0.5rem;">Due on ${DashboardComponent.formatDate(dateKey)} (${list.length} bills)</div>
+      <div style="display:flex; flex-direction:column; gap:0.4rem;">
+        ${list.map(c => {
+          let amt = (parseFloat(c.NetPayable) || parseFloat(c.ActualAmount) || parseFloat(c.ExpectedAmount) || 0).toLocaleString("en-IN");
+          return `
+            <div class="cal-detail-row">
+              <div><strong>${DashboardComponent.escapeHtml(c.BillName)}</strong> <span style="color:#94a3b8; font-size:0.75rem;">• ${DashboardComponent.escapeHtml(c.CompanyName || "")}</span></div>
+              <div style="display:flex; align-items:center; gap:0.5rem;">
+                <strong style="color:#34d399;">₹${amt}</strong>
+                ${DashboardComponent.renderStatusBadge(c.Status)}
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  return { open, selectDay };
 })();
 
 // Launch application on DOM ready
