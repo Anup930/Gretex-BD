@@ -18,116 +18,122 @@ const FundReportComponent = (function () {
     let expSummary = currentReportData.expenseSummary || {};
     let banks = currentReportData.bankDetails || [];
 
+    let totalDemand = (summary.totalApprovedDue || 0) + (summary.totalForecast || 0);
+    let usableFunds = summary.totalUsableFunds || 0;
+    let coveragePct = totalDemand > 0 ? Math.min(100, Math.round((usableFunds / totalDemand) * 100)) : 100;
+
+    let bucketList = [
+      { label: "OVERDUE", val: buckets.overdue || 0, accent: "#f43f5e", accent2: "#fb7185", bg: "rgba(244,63,94,0.14)", border: "rgba(244,63,94,0.4)" },
+      { label: "DUE TODAY", val: buckets.today || 0, accent: "#f59e0b", accent2: "#fbbf24", bg: "rgba(245,158,11,0.14)", border: "rgba(245,158,11,0.4)" },
+      { label: "1 - 2 DAYS", val: buckets.oneToTwoDays || 0, accent: "#06b6d4", accent2: "#38bdf8", bg: "rgba(6,182,212,0.14)", border: "rgba(6,182,212,0.4)" },
+      { label: "DAY 3", val: buckets.threeDays || 0, accent: "#3b82f6", accent2: "#60a5fa", bg: "rgba(59,130,246,0.14)", border: "rgba(59,130,246,0.4)" },
+      { label: "4 - 7 DAYS", val: buckets.fourToSevenDays || 0, accent: "#8b5cf6", accent2: "#a78bfa", bg: "rgba(139,92,246,0.14)", border: "rgba(139,92,246,0.4)" },
+      { label: "8 - 14 DAYS", val: buckets.eightToFourteenDays || 0, accent: "#6366f1", accent2: "#818cf8", bg: "rgba(99,102,241,0.14)", border: "rgba(99,102,241,0.4)" },
+      { label: "LATER", val: buckets.later || 0, accent: "#10b981", accent2: "#34d399", bg: "rgba(16,185,129,0.14)", border: "rgba(16,185,129,0.4)" }
+    ];
+    let maxBucket = Math.max(...bucketList.map(b => b.val), 1);
+
     container.innerHTML = `
-      <div class="view-header">
+      <div class="view-header rec-hero-header">
         <div class="view-title-group">
-          <h1>Daily Fund Requirement & Bank Position Report</h1>
+          <div class="rec-title-badge">🏦 TREASURY LIQUIDITY COCKPIT</div>
+          <h1>Daily Fund Requirement &amp; Bank Position</h1>
           <p>Dated planning forecast built from approved obligations, pending commitments, and usable bank funds.</p>
         </div>
         <div class="view-actions">
           <input type="date" id="report-target-date" class="form-control" style="width:auto;" value="${currentReportData.reportDate}" onchange="FundReportComponent.refreshReport()">
-          <button class="btn btn-secondary" onclick="FundReportComponent.exportCSV()">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            Export to CSV
+          <button class="btn btn-secondary rec-btn-glass" onclick="BillDeskCalendar.open()">
+            📅 Due Calendar
+          </button>
+          <button class="btn btn-primary rec-btn-glow" onclick="FundReportComponent.exportCSV()">
+            📥 Export CSV
           </button>
         </div>
       </div>
 
-      <!-- As-of Planning Banner -->
-      <div style="background:var(--navy-900); color:var(--white); padding:0.85rem 1.25rem; border-radius:var(--radius-md); margin-bottom:1.25rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
-        <div>
-          <span style="font-weight:700; font-size:0.95rem;">Planning Snapshot As Of:</span>
-          <span style="color:var(--navy-100); margin-left:0.35rem;">${DashboardComponent.formatDate(currentReportData.reportDate)} (IST Asia/Kolkata)</span>
-        </div>
-        <div style="font-size:0.78rem; color:var(--slate-300);">
-          Generated: ${DashboardComponent.formatDateTime(currentReportData.asOf)} • Status: Verified Fresh
-        </div>
-      </div>
-
-      <!-- Top Financial Position KPIs -->
-      <div class="kpi-grid">
-        <div class="kpi-card highlight">
-          <div class="kpi-title">Approved Due Obligations</div>
-          <div class="kpi-value">₹${(summary.totalApprovedDue || 0).toLocaleString("en-IN")}</div>
-          <div class="kpi-subtext">Signed-off & payable</div>
-        </div>
-
-        <div class="kpi-card">
-          <div class="kpi-title">Forecast Commitments</div>
-          <div class="kpi-value">₹${(summary.totalForecast || 0).toLocaleString("en-IN")}</div>
-          <div class="kpi-subtext">Incomplete / in review</div>
-        </div>
-
-        <div class="kpi-card success">
-          <div class="kpi-title">Usable Bank Liquidity</div>
-          <div class="kpi-value">₹${(summary.totalUsableFunds || 0).toLocaleString("en-IN")}</div>
-          <div class="kpi-subtext">Net of reserves (₹${(summary.totalReserves || 0).toLocaleString("en-IN")})</div>
-        </div>
-
-        <div class="kpi-card ${(summary.netShortfall || 0) > 0 ? 'danger' : 'success'}">
-          <div class="kpi-title">Net Funding Position</div>
-          <div class="kpi-value">
-            ${(summary.netShortfall || 0) > 0 ? `₹${(summary.netShortfall).toLocaleString("en-IN")} Deficit` : "Surplus Liquid"}
+      <!-- As-of Planning Banner + Coverage Meter -->
+      <div class="dash-pipeline-card" style="margin-bottom:1.25rem;">
+        <div class="dash-pipeline-head">
+          <div>
+            <span class="dash-pipeline-title">📅 Planning Snapshot As Of ${DashboardComponent.formatDate(currentReportData.reportDate)} (IST)</span>
+            <div style="font-size:0.74rem; color:#94a3b8; margin-top:2px;">Generated: ${DashboardComponent.formatDateTime(currentReportData.asOf)} • Verified Fresh</div>
           </div>
-          <div class="kpi-subtext">${(summary.netShortfall || 0) > 0 ? "Requires treasury funding" : "No funding shortfall"}</div>
+          <div style="text-align:right;">
+            <span style="font-size:0.74rem; color:#94a3b8;">Liquidity Coverage Ratio</span>
+            <div style="font-size:1.15rem; font-weight:800; color:${coveragePct >= 100 ? "#34d399" : (coveragePct >= 60 ? "#fbbf24" : "#fb7185")};">${coveragePct}% Covered</div>
+          </div>
+        </div>
+        <div class="dash-pipeline-track" style="height:12px;">
+          <div class="dash-seg" style="width:${coveragePct}%; background:linear-gradient(90deg, ${coveragePct >= 100 ? "#10b981, #34d399" : (coveragePct >= 60 ? "#f59e0b, #fbbf24" : "#f43f5e, #fb7185")});"></div>
         </div>
       </div>
 
-      <!-- Due Aging Buckets Grid -->
-      <div class="table-card">
-        <div class="table-toolbar">
-          <div style="font-weight:700; color:var(--navy-900);">Due Date Aging Buckets</div>
+      <!-- Colorful 3D KPI Strip -->
+      <div class="rec-kpi-strip">
+        <div class="rec-kpi-card theme-blue">
+          <div class="rec-kpi-icon">✅</div>
+          <div class="rec-kpi-body">
+            <div class="rec-kpi-label">Approved Due</div>
+            <div class="rec-kpi-value">₹${(summary.totalApprovedDue || 0).toLocaleString("en-IN")}</div>
+            <div class="rec-kpi-sub">Signed-off &amp; payable</div>
+          </div>
         </div>
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap:0.6rem; padding:0.85rem; background:transparent;">
-          
-          <div style="background:rgba(239, 68, 68, 0.1); border:1px solid rgba(239, 68, 68, 0.25); border-radius:var(--radius-md); padding:1rem; text-align:center;">
-            <div style="font-size:0.75rem; color:#f87171; font-weight:700;">OVERDUE</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#f87171; margin-top:0.25rem;">₹${(buckets.overdue || 0).toLocaleString("en-IN")}</div>
-          </div>
 
-          <div style="background:rgba(245, 158, 11, 0.1); border:1px solid rgba(245, 158, 11, 0.25); border-radius:var(--radius-md); padding:1rem; text-align:center;">
-            <div style="font-size:0.75rem; color:#fbbf24; font-weight:700;">DUE TODAY</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#fbbf24; margin-top:0.25rem;">₹${(buckets.today || 0).toLocaleString("en-IN")}</div>
+        <div class="rec-kpi-card theme-purple">
+          <div class="rec-kpi-icon">🔮</div>
+          <div class="rec-kpi-body">
+            <div class="rec-kpi-label">Forecast Commitments</div>
+            <div class="rec-kpi-value">₹${(summary.totalForecast || 0).toLocaleString("en-IN")}</div>
+            <div class="rec-kpi-sub">Incomplete / in review</div>
           </div>
+        </div>
 
-          <div style="background:rgba(255, 255, 255, 0.04); border:1px solid rgba(255, 255, 255, 0.08); border-radius:var(--radius-md); padding:1rem; text-align:center;">
-            <div style="font-size:0.75rem; color:#94a3b8; font-weight:700;">1 - 2 DAYS</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#ffffff; margin-top:0.25rem;">₹${(buckets.oneToTwoDays || 0).toLocaleString("en-IN")}</div>
+        <div class="rec-kpi-card theme-emerald">
+          <div class="rec-kpi-icon">🏦</div>
+          <div class="rec-kpi-body">
+            <div class="rec-kpi-label">Usable Bank Liquidity</div>
+            <div class="rec-kpi-value">₹${usableFunds.toLocaleString("en-IN")}</div>
+            <div class="rec-kpi-sub">Net of reserves (₹${(summary.totalReserves || 0).toLocaleString("en-IN")})</div>
           </div>
+        </div>
 
-          <div style="background:rgba(255, 255, 255, 0.04); border:1px solid rgba(255, 255, 255, 0.08); border-radius:var(--radius-md); padding:1rem; text-align:center;">
-            <div style="font-size:0.75rem; color:#94a3b8; font-weight:700;">DAY 3</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#ffffff; margin-top:0.25rem;">₹${(buckets.threeDays || 0).toLocaleString("en-IN")}</div>
+        <div class="rec-kpi-card ${(summary.netShortfall || 0) > 0 ? "theme-coral" : "theme-amber"}">
+          <div class="rec-kpi-icon">${(summary.netShortfall || 0) > 0 ? "🚨" : "💎"}</div>
+          <div class="rec-kpi-body">
+            <div class="rec-kpi-label">Net Funding Position</div>
+            <div class="rec-kpi-value">${(summary.netShortfall || 0) > 0 ? `₹${(summary.netShortfall).toLocaleString("en-IN")}` : "Surplus"}</div>
+            <div class="rec-kpi-sub">${(summary.netShortfall || 0) > 0 ? "Deficit — requires funding" : "No funding shortfall"}</div>
           </div>
+        </div>
+      </div>
 
-          <div style="background:rgba(255, 255, 255, 0.04); border:1px solid rgba(255, 255, 255, 0.08); border-radius:var(--radius-md); padding:1rem; text-align:center;">
-            <div style="font-size:0.75rem; color:#94a3b8; font-weight:700;">4 - 7 DAYS</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#ffffff; margin-top:0.25rem;">₹${(buckets.fourToSevenDays || 0).toLocaleString("en-IN")}</div>
-          </div>
-
-          <div style="background:rgba(255, 255, 255, 0.04); border:1px solid rgba(255, 255, 255, 0.08); border-radius:var(--radius-md); padding:1rem; text-align:center;">
-            <div style="font-size:0.75rem; color:#94a3b8; font-weight:700;">8 - 14 DAYS</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#ffffff; margin-top:0.25rem;">₹${(buckets.eightToFourteenDays || 0).toLocaleString("en-IN")}</div>
-          </div>
-
-          <div style="background:rgba(255, 255, 255, 0.04); border:1px solid rgba(255, 255, 255, 0.08); border-radius:var(--radius-md); padding:1rem; text-align:center;">
-            <div style="font-size:0.75rem; color:#94a3b8; font-weight:700;">LATER / UNDATED</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#ffffff; margin-top:0.25rem;">₹${(buckets.later || 0).toLocaleString("en-IN")}</div>
-          </div>
-
+      <!-- Colorful Due Aging Buckets -->
+      <div class="table-card rec-main-shell" style="margin-bottom:1.25rem;">
+        <div class="table-toolbar" style="padding-bottom:0.75rem; border-bottom:1px solid rgba(148,163,184,0.14);">
+          <div style="font-weight:700; color:#f8fafc;">⏳ Due Date Aging Buckets</div>
+        </div>
+        <div class="fund-aging-grid">
+          ${bucketList.map(b => {
+            let barPct = Math.round((b.val / maxBucket) * 100);
+            return `
+              <div class="fund-aging-card" style="background:${b.bg}; border-color:${b.border}; --aging-accent:${b.accent2};">
+                <div class="fund-aging-label" style="color:${b.accent2};">${b.label}</div>
+                <div class="fund-aging-val">₹${b.val.toLocaleString("en-IN")}</div>
+                <div class="fund-aging-bar"><span style="width:${barPct}%; background:linear-gradient(90deg,${b.accent},${b.accent2});"></span></div>
+              </div>
+            `;
+          }).join("")}
         </div>
       </div>
 
       <!-- Two Column Summary: Company Breakdown & Bank Balances -->
       <div class="comparison-grid" style="margin-bottom:1.5rem;">
-        
-        <!-- Company Summary -->
-        <div class="table-card">
+        <div class="table-card rec-main-shell">
           <div class="table-toolbar">
-            <div style="font-weight:700; color:var(--navy-900);">Company-wise Fund Demand</div>
+            <div style="font-weight:700; color:#f8fafc;">🏢 Company-wise Fund Demand</div>
           </div>
           <div class="table-responsive">
-            <table class="data-table">
+            <table class="data-table rec-colorful-table">
               <thead>
                 <tr>
                   <th>Entity</th>
@@ -137,10 +143,10 @@ const FundReportComponent = (function () {
               </thead>
               <tbody>
                 ${Object.keys(compSummary).map(co => `
-                  <tr>
-                    <td><strong>${DashboardComponent.escapeHtml(co)}</strong></td>
-                    <td><strong>₹${(compSummary[co].approvedDue || 0).toLocaleString("en-IN")}</strong></td>
-                    <td style="color:var(--slate-500);">₹${(compSummary[co].forecast || 0).toLocaleString("en-IN")}</td>
+                  <tr style="--row-accent:#38bdf8;">
+                    <td class="rec-table-accent-cell"><strong style="color:#f8fafc;">${DashboardComponent.escapeHtml(co)}</strong></td>
+                    <td><strong style="color:#34d399;">₹${(compSummary[co].approvedDue || 0).toLocaleString("en-IN")}</strong></td>
+                    <td style="color:#a78bfa;">₹${(compSummary[co].forecast || 0).toLocaleString("en-IN")}</td>
                   </tr>
                 `).join("")}
               </tbody>
@@ -148,13 +154,12 @@ const FundReportComponent = (function () {
           </div>
         </div>
 
-        <!-- Bank Account Usable Balances -->
-        <div class="table-card">
+        <div class="table-card rec-main-shell">
           <div class="table-toolbar">
-            <div style="font-weight:700; color:var(--navy-900);">Bank Account Balances & Reserves</div>
+            <div style="font-weight:700; color:#f8fafc;">🏦 Bank Account Balances &amp; Reserves</div>
           </div>
           <div class="table-responsive">
-            <table class="data-table">
+            <table class="data-table rec-colorful-table">
               <thead>
                 <tr>
                   <th>Account</th>
@@ -165,14 +170,14 @@ const FundReportComponent = (function () {
               </thead>
               <tbody>
                 ${banks.map(b => `
-                  <tr>
-                    <td>
-                      <strong>${DashboardComponent.escapeHtml(b.accountLabel)}</strong>
-                      <div style="font-size:0.75rem; color:var(--slate-500);">${b.bankName} • ${b.accountNumber}</div>
+                  <tr style="--row-accent:#10b981;">
+                    <td class="rec-table-accent-cell">
+                      <strong style="color:#f8fafc;">${DashboardComponent.escapeHtml(b.accountLabel)}</strong>
+                      <div style="font-size:0.75rem; color:var(--slate-400);">${DashboardComponent.escapeHtml(b.bankName)} • ${DashboardComponent.escapeHtml(b.accountNumber)}</div>
                     </td>
                     <td>₹${(parseFloat(b.anchorBalance) || 0).toLocaleString("en-IN")}</td>
-                    <td style="color:#d97706;">₹${(parseFloat(b.reserves) || 0).toLocaleString("en-IN")}</td>
-                    <td><strong style="color:#059669;">₹${(parseFloat(b.usableBalance) || 0).toLocaleString("en-IN")}</strong></td>
+                    <td style="color:#fbbf24;">₹${(parseFloat(b.reserves) || 0).toLocaleString("en-IN")}</td>
+                    <td><strong style="color:#34d399;">₹${(parseFloat(b.usableBalance) || 0).toLocaleString("en-IN")}</strong></td>
                   </tr>
                 `).join("")}
               </tbody>

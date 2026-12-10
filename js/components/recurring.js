@@ -5,48 +5,260 @@
 
 const RecurringComponent = (function () {
   let cachedData = null;
+  let viewMode = "card";
+  try {
+    viewMode = localStorage.getItem("billdesk_recurring_view") || "card";
+  } catch (e) {}
+  let pageSize = 15; // Default 15 entries; user can change to 20, 50, 100, 200, or "all"
+  let currentPage = 1;
+  let searchQuery = "";
+  let filterFreq = "";
+  let filterStatus = "";
+
+  const CATEGORY_THEMES = [
+    {
+      key: "amber",
+      match: ["electric", "power", "energy", "utility", "fuel", "dg"],
+      icon: "⚡",
+      accent: "#f59e0b",
+      accent2: "#fbbf24",
+      glow: "rgba(245, 158, 11, 0.28)",
+      bgSoft: "rgba(245, 158, 11, 0.14)",
+      border: "rgba(245, 158, 11, 0.4)"
+    },
+    {
+      key: "cyan",
+      match: ["cloud", "telecom", "internet", "broadband", "mobile", "network", "data", "fiber"],
+      icon: "🌐",
+      accent: "#06b6d4",
+      accent2: "#38bdf8",
+      glow: "rgba(6, 182, 212, 0.28)",
+      bgSoft: "rgba(6, 182, 212, 0.14)",
+      border: "rgba(6, 182, 212, 0.4)"
+    },
+    {
+      key: "violet",
+      match: ["rent", "lease", "property", "office", "facility", "space"],
+      icon: "🏢",
+      accent: "#8b5cf6",
+      accent2: "#a78bfa",
+      glow: "rgba(139, 92, 246, 0.28)",
+      bgSoft: "rgba(139, 92, 246, 0.14)",
+      border: "rgba(139, 92, 246, 0.4)"
+    },
+    {
+      key: "emerald",
+      match: ["software", "saas", "license", "tech", "hosting", "server", "subscription"],
+      icon: "💻",
+      accent: "#10b981",
+      accent2: "#34d399",
+      glow: "rgba(16, 185, 129, 0.28)",
+      bgSoft: "rgba(16, 185, 129, 0.14)",
+      border: "rgba(16, 185, 129, 0.4)"
+    },
+    {
+      key: "rose",
+      match: ["tax", "gst", "tds", "legal", "audit", "compliance", "statutory", "insurance"],
+      icon: "🛡️",
+      accent: "#f43f5e",
+      accent2: "#fb7185",
+      glow: "rgba(244, 63, 94, 0.28)",
+      bgSoft: "rgba(244, 63, 94, 0.14)",
+      border: "rgba(244, 63, 94, 0.4)"
+    },
+    {
+      key: "indigo",
+      match: ["maint", "security", "housekeep", "admin", "travel", "courier"],
+      icon: "🔧",
+      accent: "#6366f1",
+      accent2: "#818cf8",
+      glow: "rgba(99, 102, 241, 0.28)",
+      bgSoft: "rgba(99, 102, 241, 0.14)",
+      border: "rgba(99, 102, 241, 0.4)"
+    }
+  ];
+
+  function getScheduleTheme(categoryName, seedStr) {
+    let catLower = (categoryName || "").toLowerCase();
+    for (let t of CATEGORY_THEMES) {
+      if (t.match.some(m => catLower.includes(m))) return t;
+    }
+    // Deterministic colorful fallback based on category or bill name
+    let str = catLower || (seedStr || "bill").toLowerCase();
+    let hash = 0;
+    for (let i = 0; i < str.length; i++) {
+      hash = ((hash << 5) - hash) + str.charCodeAt(i);
+      hash |= 0;
+    }
+    return CATEGORY_THEMES[Math.abs(hash) % CATEGORY_THEMES.length];
+  }
+
+  function getFreqBadgeStyle(freq) {
+    switch (freq) {
+      case "Monthly":
+        return "background:rgba(59,130,246,0.16); color:#60a5fa; border:1px solid rgba(59,130,246,0.38);";
+      case "Quarterly":
+        return "background:rgba(168,85,247,0.16); color:#c084fc; border:1px solid rgba(168,85,247,0.38);";
+      case "Yearly":
+        return "background:rgba(16,185,129,0.16); color:#34d399; border:1px solid rgba(16,185,129,0.38);";
+      case "Weekly":
+        return "background:rgba(6,182,212,0.16); color:#22d3ee; border:1px solid rgba(6,182,212,0.38);";
+      case "One-Time":
+        return "background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(245,158,11,0.38);";
+      default:
+        return "background:rgba(148,163,184,0.16); color:#cbd5e1; border:1px solid rgba(148,163,184,0.35);";
+    }
+  }
 
   async function render(container) {
     cachedData = (typeof BillDeskDataStore !== "undefined" && BillDeskDataStore.isLoaded) ? BillDeskDataStore.getData() : await BillDeskAPI.getInitialData();
     let schedules = cachedData.recurringSchedules || [];
 
+    // Compute vibrant KPI summary stats
+    let activeCount = schedules.filter(s => s.IsActive !== false).length;
+    let pausedCount = schedules.length - activeCount;
+    let totalExpected = schedules.filter(s => s.IsActive !== false).reduce((sum, s) => sum + (parseFloat(s.ExpectedAmount) || 0), 0);
+    let monthlyCount = schedules.filter(s => s.Frequency === "Monthly").length;
+    let otherFreqCount = schedules.length - monthlyCount;
+    let uniqueCompanies = new Set(schedules.map(s => s.CompanyID).filter(Boolean)).size;
+    let uniqueCats = new Set(schedules.map(s => s.CategoryID).filter(Boolean)).size;
+
     container.innerHTML = `
-      <div class="view-header">
+      <div class="view-header rec-hero-header">
         <div class="view-title-group">
+          <div class="rec-title-badge">⚡ RECURRING CONTROL CENTER</div>
           <h1>Recurring Schedule Register</h1>
           <p>Master registry of recurring obligations, cycle generation rules, and payment owners.</p>
         </div>
         <div class="view-actions">
           ${BillDeskAuth.hasCapability("CanManageMasters") ? `
-            <button class="btn btn-secondary" onclick="RecurringComponent.openImportModal()">
+            <button class="btn btn-secondary rec-btn-glass" onclick="RecurringComponent.openImportModal()">
               📥 Import Schedules
             </button>
-            <button class="btn btn-primary" onclick="RecurringComponent.openScheduleModal()">
+            <button class="btn btn-primary rec-btn-glow" onclick="RecurringComponent.openScheduleModal()">
               + Create Recurring Schedule
             </button>
           ` : ""}
         </div>
       </div>
 
-      <div class="table-card">
-        <div class="table-toolbar">
-          <div class="search-box">
-            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input type="text" id="schedule-search" class="search-input" placeholder="Search bill name, vendor, category..." oninput="RecurringComponent.filterTable()">
+      <!-- Colorful 3D KPI Summary Strip -->
+      <div class="rec-kpi-strip">
+        <div class="rec-kpi-card theme-blue">
+          <div class="rec-kpi-icon">📋</div>
+          <div class="rec-kpi-body">
+            <div class="rec-kpi-label">Total Schedules</div>
+            <div class="rec-kpi-value">${schedules.length}</div>
+            <div class="rec-kpi-sub">${activeCount} Active • ${pausedCount} Paused</div>
           </div>
-          <div class="filter-group">
-            <select id="schedule-filter-freq" class="form-select" style="width: auto;" onchange="RecurringComponent.filterTable()">
-              <option value="">All Frequencies</option>
-              <option value="Monthly">Monthly</option>
-              <option value="Weekly">Weekly</option>
-              <option value="Quarterly">Quarterly</option>
-              <option value="Yearly">Yearly</option>
+        </div>
+        <div class="rec-kpi-card theme-emerald">
+          <div class="rec-kpi-icon">💰</div>
+          <div class="rec-kpi-body">
+            <div class="rec-kpi-label">Active Expected Value</div>
+            <div class="rec-kpi-value">₹${totalExpected.toLocaleString("en-IN")}</div>
+            <div class="rec-kpi-sub">Across ${activeCount} active obligations</div>
+          </div>
+        </div>
+        <div class="rec-kpi-card theme-purple">
+          <div class="rec-kpi-icon">🔄</div>
+          <div class="rec-kpi-body">
+            <div class="rec-kpi-label">Cycle Cadence</div>
+            <div class="rec-kpi-value">${monthlyCount} <span style="font-size:0.85rem; font-weight:600; opacity:0.88;">Monthly</span></div>
+            <div class="rec-kpi-sub">${otherFreqCount} Quarterly / Yearly / One-Time</div>
+          </div>
+        </div>
+        <div class="rec-kpi-card theme-amber">
+          <div class="rec-kpi-icon">🏢</div>
+          <div class="rec-kpi-body">
+            <div class="rec-kpi-label">Entity &amp; Spend Coverage</div>
+            <div class="rec-kpi-value">${uniqueCompanies} <span style="font-size:0.85rem; font-weight:600; opacity:0.88;">Entities</span></div>
+            <div class="rec-kpi-sub">${uniqueCats} Expense Categories</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-card rec-main-shell">
+        <div class="table-toolbar rec-toolbar">
+          <div class="rec-search-cluster">
+            <div class="search-box rec-search-box">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="text" id="schedule-search" class="search-input rec-smart-input" value="${DashboardComponent.escapeHtml(searchQuery)}" placeholder="Smart search: airtel, >10000, <=5k, <>paused, 10k..50k, day>10..." oninput="RecurringComponent.filterTable(true)">
+              <button type="button" id="rec-search-clear" class="rec-search-clear" style="${searchQuery ? "" : "display:none;"}" onclick="RecurringComponent.clearSearch()" title="Clear search">✕</button>
+              <button type="button" class="rec-search-help-btn" onclick="RecurringComponent.toggleSearchHelp()" title="Smart Search Operators (>, <, >=, <=, =, <>, !=, ..)">?</button>
+            </div>
+            <div class="rec-quick-chips" aria-label="Smart query examples">
+              <span class="rec-chips-label">⚡ Smart:</span>
+              <button type="button" class="rec-chip-btn" onclick="RecurringComponent.applyQuickSearch('> 10000')">&gt; 10,000</button>
+              <button type="button" class="rec-chip-btn" onclick="RecurringComponent.applyQuickSearch('< 5k')">&lt; 5k</button>
+              <button type="button" class="rec-chip-btn" onclick="RecurringComponent.applyQuickSearch('10k..50k')">10k..50k</button>
+              <button type="button" class="rec-chip-btn" onclick="RecurringComponent.applyQuickSearch('<> paused')">&lt;&gt; Paused</button>
+              <button type="button" class="rec-chip-btn" onclick="RecurringComponent.applyQuickSearch('day > 15')">day &gt; 15</button>
+              <button type="button" class="rec-chip-btn" onclick="RecurringComponent.applyQuickSearch('= Monthly')">= Monthly</button>
+            </div>
+            <div id="rec-search-help-pop" class="rec-search-help-pop" style="display:none;">
+              <div class="rec-help-title">🧠 Intelligent Search Operators</div>
+              <div class="rec-help-grid">
+                <div><code>&gt; 10000</code> / <code>&lt; 5k</code></div><span>Expected Amount greater / less than</span>
+                <div><code>&gt;= 25k</code> / <code>&lt;= 1.5L</code></div><span>Supports <code>k</code> (thousand), <code>L</code> (lakh)</span>
+                <div><code>10k..50k</code></div><span>Amount range (between 10k and 50k)</span>
+                <div><code>= 5900</code> / <code>= Monthly</code></div><span>Exact match on amount or field</span>
+                <div><code>&lt;&gt; paused</code> / <code>!= airtel</code></div><span>Exclude matching schedules</span>
+                <div><code>day &gt; 10</code> / <code>due &lt;= 15</code></div><span>Filter by Gen Day or Due In Days</span>
+                <div><code>airtel &gt; 2000 &lt; 10k</code></div><span>Combine text + multiple operators</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rec-toolbar-right">
+            <select id="schedule-filter-freq" class="form-select rec-select" onchange="RecurringComponent.filterTable(true)">
+              <option value="" ${filterFreq === "" ? "selected" : ""}>All Frequencies</option>
+              <option value="Monthly" ${filterFreq === "Monthly" ? "selected" : ""}>Monthly</option>
+              <option value="Weekly" ${filterFreq === "Weekly" ? "selected" : ""}>Weekly</option>
+              <option value="Quarterly" ${filterFreq === "Quarterly" ? "selected" : ""}>Quarterly</option>
+              <option value="Yearly" ${filterFreq === "Yearly" ? "selected" : ""}>Yearly</option>
+              <option value="One-Time" ${filterFreq === "One-Time" ? "selected" : ""}>One-Time</option>
             </select>
+
+            <select id="schedule-filter-status" class="form-select rec-select" onchange="RecurringComponent.filterTable(true)">
+              <option value="" ${filterStatus === "" ? "selected" : ""}>All Status</option>
+              <option value="active" ${filterStatus === "active" ? "selected" : ""}>Active</option>
+              <option value="paused" ${filterStatus === "paused" ? "selected" : ""}>Paused</option>
+            </select>
+
+            <div class="rec-pagesize-wrap" title="Entries per page">
+              <span class="rec-pagesize-label">Show</span>
+              <select id="schedule-page-size" class="form-select rec-select rec-select-compact" onchange="RecurringComponent.setPageSize(this.value)">
+                <option value="15" ${pageSize === 15 ? "selected" : ""}>15</option>
+                <option value="20" ${pageSize === 20 ? "selected" : ""}>20</option>
+                <option value="50" ${pageSize === 50 ? "selected" : ""}>50</option>
+                <option value="100" ${pageSize === 100 ? "selected" : ""}>100</option>
+                <option value="200" ${pageSize === 200 ? "selected" : ""}>200</option>
+                <option value="all" ${pageSize === "all" ? "selected" : ""}>All</option>
+              </select>
+            </div>
+
+            <div class="rec-view-switcher" role="group" aria-label="View mode">
+              <button type="button" id="rec-btn-card" class="rec-view-btn ${viewMode === "card" ? "active" : ""}" onclick="RecurringComponent.setViewMode('card')" title="Colorful 3D Card View">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                <span>Cards</span>
+              </button>
+              <button type="button" id="rec-btn-table" class="rec-view-btn ${viewMode === "table" ? "active" : ""}" onclick="RecurringComponent.setViewMode('table')" title="Table View">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                <span>Table</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div class="table-responsive">
-          <table class="data-table" id="schedules-table">
+        <div id="rec-results-meta" class="rec-results-meta"></div>
+
+        <!-- Card View Container -->
+        <div id="rec-cards-container" class="rec-cards-grid" style="${viewMode === "card" ? "" : "display:none;"}"></div>
+
+        <!-- Table View Container -->
+        <div id="rec-table-container" class="table-responsive" style="${viewMode === "table" ? "" : "display:none;"}">
+          <table class="data-table rec-colorful-table" id="schedules-table">
             <thead>
               <tr>
                 <th>Bill Name</th>
@@ -60,79 +272,553 @@ const RecurringComponent = (function () {
                 <th>Actions</th>
               </tr>
             </thead>
-            <tbody>
-              ${schedules.length === 0 ? `<tr><td colspan="9" style="text-align:center; padding: 2rem; color: var(--slate-400);">No recurring schedules defined. Click "+ Create Recurring Schedule" to add one.</td></tr>` : ""}
-              ${schedules.map(s => {
-                let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
-                let cat = (cachedData.categories || []).find(c => c.CategoryID === s.CategoryID);
-                let searchTokens = [
-                  s.BillName,
-                  s.UniqueID,
-                  s.AccountingEntity,
-                  s.AccountingLedger,
-                  s.CityName,
-                  s.WorkLocation,
-                  comp?.CompanyName,
-                  cat?.CategoryName
-                ].filter(Boolean).join(" ").toLowerCase();
-
-                let locDisplay = [s.CityName, s.WorkLocation].filter(Boolean).join(" • ");
-
-                return `
-                  <tr data-id="${s.ScheduleID}" data-search="${DashboardComponent.escapeHtml(searchTokens)}" data-freq="${s.Frequency}">
-                    <td>
-                      <strong>${DashboardComponent.escapeHtml(s.BillName)}</strong>
-                      <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap; margin-top:3px;">
-                        ${s.UniqueID ? `<span style="font-size:0.68rem; font-family:monospace; background:rgba(56,189,248,0.12); color:#38bdf8; padding:1px 5px; border-radius:4px; border:1px solid rgba(56,189,248,0.25);">${DashboardComponent.escapeHtml(s.UniqueID)}</span>` : ""}
-                        ${locDisplay ? `<span style="font-size:0.72rem; color:var(--slate-400);">📍 ${DashboardComponent.escapeHtml(locDisplay)}</span>` : ""}
-                      </div>
-                    </td>
-                    <td>
-                      <div>${comp ? DashboardComponent.escapeHtml(comp.CompanyName) : "-"}</div>
-                      ${s.AccountingLedger ? `<div style="font-size:0.72rem; color:var(--slate-400); margin-top:2px;" title="Ledger">📖 ${DashboardComponent.escapeHtml(s.AccountingLedger)}</div>` : ""}
-                    </td>
-                    <td><span class="badge badge-draft">${cat ? DashboardComponent.escapeHtml(cat.CategoryName) : "-"}</span></td>
-                    <td><span class="badge badge-draft">${s.Frequency}</span></td>
-                    <td>
-                      ${formatScheduleTiming(s)}
-                    </td>
-                    <td><strong>₹${(parseFloat(s.ExpectedAmount) || 0).toLocaleString("en-IN")}</strong></td>
-                    <td><span class="badge badge-draft">${DashboardComponent.formatPeriod(s.LastGeneratedPeriod) || "None"}</span></td>
-                    <td>
-                      ${s.IsActive !== false ? '<span class="badge badge-paid">Active</span>' : '<span class="badge badge-draft">Paused</span>'}
-                    </td>
-                    <td>
-                      <div style="display: flex; gap: 0.35rem;">
-                        <button class="btn btn-sm btn-primary" title="Generate New Bill Cycle" onclick="RecurringComponent.generateCycle('${s.ScheduleID}')">
-                          Generate Cycle
-                        </button>
-                        ${BillDeskAuth.hasCapability("CanManageMasters") ? `
-                          <button class="btn btn-sm btn-secondary" title="Edit Schedule" onclick="RecurringComponent.openScheduleModal('${s.ScheduleID}')">
-                            Edit
-                          </button>
-                        ` : ""}
-                      </div>
-                    </td>
-                  </tr>
-                `;
-              }).join("")}
-            </tbody>
+            <tbody id="schedules-table-body"></tbody>
           </table>
         </div>
+
+        <!-- Pagination Bar -->
+        <div id="rec-pagination-bar" class="rec-pagination-bar"></div>
+      </div>
+    `;
+
+    renderSchedulesContent();
+    bindCardHoverEffects();
+  }
+
+  function bindCardHoverEffects() {
+    let grid = document.getElementById("rec-cards-container");
+    if (!grid || grid.dataset.hoverBound === "true") return;
+    grid.dataset.hoverBound = "true";
+
+    grid.addEventListener("mousemove", function (e) {
+      let card = e.target.closest(".rec-3d-card");
+      if (!card) return;
+      let rect = card.getBoundingClientRect();
+      let x = e.clientX - rect.left;
+      let y = e.clientY - rect.top;
+      let pctX = (x / rect.width) * 100;
+      let pctY = (y / rect.height) * 100;
+      let tiltY = ((x / rect.width) - 0.5) * 10; // -5deg to +5deg
+      let tiltX = (0.5 - (y / rect.height)) * 8; // -4deg to +4deg
+
+      card.style.setProperty("--mouse-x", pctX.toFixed(1) + "%");
+      card.style.setProperty("--mouse-y", pctY.toFixed(1) + "%");
+      card.style.setProperty("--tilt-x", tiltX.toFixed(2) + "deg");
+      card.style.setProperty("--tilt-y", tiltY.toFixed(2) + "deg");
+    });
+
+    grid.addEventListener("mouseleave", function () {
+      grid.querySelectorAll(".rec-3d-card").forEach(c => {
+        c.style.removeProperty("--tilt-x");
+        c.style.removeProperty("--tilt-y");
+      });
+    });
+
+    grid.addEventListener("mouseout", function (e) {
+      let card = e.target.closest(".rec-3d-card");
+      if (card && !card.contains(e.relatedTarget)) {
+        card.style.removeProperty("--tilt-x");
+        card.style.removeProperty("--tilt-y");
+      }
+    });
+  }
+
+  function parseSmartNumber(raw) {
+    if (raw === null || raw === undefined) return NaN;
+    let s = String(raw).trim().replace(/[,₹\s]/g, "").toLowerCase();
+    let mult = 1;
+    if (s.endsWith("cr")) { mult = 10000000; s = s.slice(0, -2); }
+    else if (s.endsWith("lakh")) { mult = 100000; s = s.slice(0, -4); }
+    else if (s.endsWith("lac")) { mult = 100000; s = s.slice(0, -3); }
+    else if (s.endsWith("l")) { mult = 100000; s = s.slice(0, -1); }
+    else if (s.endsWith("k")) { mult = 1000; s = s.slice(0, -1); }
+    else if (s.endsWith("m")) { mult = 1000000; s = s.slice(0, -1); }
+    if (!s || isNaN(Number(s))) return NaN;
+    return Number(s) * mult;
+  }
+
+  function normalizeFieldName(f) {
+    let k = (f || "").toLowerCase();
+    if (["amount", "amt", "expected", "rs", "inr"].includes(k)) return "amount";
+    if (["day", "genday", "gen"].includes(k)) return "genday";
+    if (["due", "duein", "duedays"].includes(k)) return "due";
+    if (["company", "comp", "entity"].includes(k)) return "company";
+    if (["cat", "category"].includes(k)) return "category";
+    if (["freq", "frequency"].includes(k)) return "frequency";
+    if (["status", "state"].includes(k)) return "status";
+    if (["city", "loc", "location"].includes(k)) return "location";
+    if (["ledger"].includes(k)) return "ledger";
+    if (["id", "uid", "code"].includes(k)) return "uid";
+    if (["period", "last"].includes(k)) return "period";
+    if (["name", "bill", "billname"].includes(k)) return "billname";
+    return "any";
+  }
+
+  function parseSmartQuery(raw) {
+    let input = (raw || "").trim();
+    let conditions = [];
+    let textTokens = [];
+    if (!input) return { conditions, textTokens };
+
+    let consumed = input;
+
+    // 1. Extract range expressions like: 10k..50k, amount:1000..5000, day 1..15
+    let rangeRe = /(?:([a-zA-Z]+)\s*[:=]?\s*)?([₹\d.,]+[kKmMlL]?(?:akh|ac|r)?)\s*\.\.\s*([₹\d.,]+[kKmMlL]?(?:akh|ac|r)?)/g;
+    consumed = consumed.replace(rangeRe, (full, fieldRaw, minRaw, maxRaw) => {
+      let minV = parseSmartNumber(minRaw);
+      let maxV = parseSmartNumber(maxRaw);
+      if (!isNaN(minV) && !isNaN(maxV)) {
+        let field = fieldRaw ? normalizeFieldName(fieldRaw) : "amount";
+        if (field === "any") field = "amount";
+        conditions.push({ type: "range", field, min: Math.min(minV, maxV), max: Math.max(minV, maxV), label: `${field === "amount" ? "Amount" : field} ${minRaw}..${maxRaw}` });
+        return " ";
+      }
+      return full;
+    });
+
+    // 2. Extract operator expressions: [field] (>=|<=|<>|!=|>|<|=) ("quoted"|value)
+    let opRe = /(?:([a-zA-Z]+)\s+)?(>=|<=|<>|!=|>|<|=)\s*("[^"]+"|[^\s,;]+)/g;
+    consumed = consumed.replace(opRe, (full, fieldRaw, op, valRaw) => {
+      let cleanVal = valRaw.replace(/^"|"$/g, "").trim();
+      if (!cleanVal) return " ";
+      let field = fieldRaw ? normalizeFieldName(fieldRaw) : "auto";
+      let numVal = parseSmartNumber(cleanVal);
+      let isNum = !isNaN(numVal);
+
+      if (field === "auto") {
+        field = isNum ? "amount" : "any";
+      }
+
+      let fieldLabel = field === "amount" ? "Amount" : (field === "genday" ? "Gen Day" : (field === "due" ? "Due Days" : (field === "any" ? "" : field)));
+      let dispVal = (field === "amount" && isNum) ? "₹" + numVal.toLocaleString("en-IN") : cleanVal;
+      conditions.push({
+        type: "cmp",
+        field,
+        op,
+        rawVal: cleanVal.toLowerCase(),
+        numVal,
+        isNum,
+        label: `${fieldLabel ? fieldLabel + " " : ""}${op} ${dispVal}`
+      });
+      return " ";
+    });
+
+    // 3. Remaining words / quoted phrases -> standard AND text tokens
+    let wordRe = /"([^"]+)"|([^\s,;]+)/g;
+    let m;
+    while ((m = wordRe.exec(consumed)) !== null) {
+      let tok = (m[1] || m[2] || "").trim();
+      // Ignore dangling bare operator while user is mid-typing
+      if (!tok || /^(>=|<=|<>|!=|>|<|=)$/.test(tok)) continue;
+      textTokens.push(tok.toLowerCase());
+    }
+
+    return { conditions, textTokens };
+  }
+
+  function compareNumbers(actual, op, target) {
+    if (isNaN(actual) || isNaN(target)) return false;
+    switch (op) {
+      case ">": return actual > target;
+      case "<": return actual < target;
+      case ">=": return actual >= target;
+      case "<=": return actual <= target;
+      case "=": return actual === target;
+      case "<>":
+      case "!=": return actual !== target;
+      default: return false;
+    }
+  }
+
+  function matchesSmartQuery(s, parsed, comp, cat) {
+    let amount = parseFloat(s.ExpectedAmount) || 0;
+    let genDay = parseFloat(s.GenerationDay || s.DueDay || 0) || 0;
+    let dueDays = parseFloat(s.DueInDays || 0) || 0;
+    let statusStr = s.IsActive !== false ? "active" : "paused";
+    let compName = comp?.CompanyName || "";
+    let catName = cat?.CategoryName || "";
+    let locStr = [s.CityName, s.WorkLocation].filter(Boolean).join(" ");
+    let periodStr = DashboardComponent.formatPeriod(s.LastGeneratedPeriod) || "none";
+
+    let allText = [
+      s.BillName,
+      s.UniqueID,
+      s.AccountingEntity,
+      s.AccountingLedger,
+      locStr,
+      compName,
+      catName,
+      s.Frequency,
+      statusStr,
+      periodStr
+    ].filter(Boolean).join(" ").toLowerCase();
+
+    for (let cond of parsed.conditions) {
+      if (cond.type === "range") {
+        let actual = cond.field === "genday" ? genDay : (cond.field === "due" ? dueDays : amount);
+        if (actual < cond.min || actual > cond.max) return false;
+        continue;
+      }
+
+      // Numeric field comparisons
+      if (["amount", "genday", "due"].includes(cond.field) && cond.isNum) {
+        let actual = cond.field === "genday" ? genDay : (cond.field === "due" ? dueDays : amount);
+        if (!compareNumbers(actual, cond.op, cond.numVal)) return false;
+        continue;
+      }
+
+      // Text / specific field comparisons (=, <>, !=)
+      let targetStr = allText;
+      let exactCandidates = [
+        s.BillName, s.UniqueID, compName, catName, s.Frequency, statusStr, s.CityName, s.WorkLocation, s.AccountingLedger, periodStr
+      ].filter(Boolean).map(v => String(v).toLowerCase());
+
+      if (cond.field === "company") { targetStr = compName.toLowerCase(); exactCandidates = [targetStr]; }
+      else if (cond.field === "category") { targetStr = catName.toLowerCase(); exactCandidates = [targetStr]; }
+      else if (cond.field === "frequency") { targetStr = (s.Frequency || "").toLowerCase(); exactCandidates = [targetStr]; }
+      else if (cond.field === "status") { targetStr = statusStr; exactCandidates = [statusStr]; }
+      else if (cond.field === "location") { targetStr = locStr.toLowerCase(); exactCandidates = [s.CityName, s.WorkLocation].filter(Boolean).map(v => v.toLowerCase()); }
+      else if (cond.field === "ledger") { targetStr = (s.AccountingLedger || "").toLowerCase(); exactCandidates = [targetStr]; }
+      else if (cond.field === "uid") { targetStr = (s.UniqueID || "").toLowerCase(); exactCandidates = [targetStr]; }
+      else if (cond.field === "period") { targetStr = periodStr.toLowerCase(); exactCandidates = [targetStr]; }
+      else if (cond.field === "billname") { targetStr = (s.BillName || "").toLowerCase(); exactCandidates = [targetStr]; }
+
+      if (cond.op === "<>" || cond.op === "!=") {
+        if (targetStr.includes(cond.rawVal)) return false;
+      } else if (cond.op === "=") {
+        let matchedExact = exactCandidates.some(c => c === cond.rawVal) || targetStr.split(/\s+/).includes(cond.rawVal);
+        if (!matchedExact) return false;
+      } else {
+        // Fallback lexicographical compare if user did > or < on text
+        if (cond.op === ">" && !(targetStr > cond.rawVal)) return false;
+        if (cond.op === "<" && !(targetStr < cond.rawVal)) return false;
+      }
+    }
+
+    for (let tok of parsed.textTokens) {
+      if (!allText.includes(tok)) return false;
+    }
+
+    return true;
+  }
+
+  function getFilteredSchedules() {
+    let schedules = (cachedData && cachedData.recurringSchedules) ? cachedData.recurringSchedules : [];
+    let parsed = parseSmartQuery(searchQuery);
+    return schedules.filter(s => {
+      if (filterFreq && s.Frequency !== filterFreq) return false;
+      let isActive = s.IsActive !== false;
+      if (filterStatus === "active" && !isActive) return false;
+      if (filterStatus === "paused" && isActive) return false;
+
+      if (parsed.conditions.length > 0 || parsed.textTokens.length > 0) {
+        let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
+        let cat = (cachedData.categories || []).find(c => c.CategoryID === s.CategoryID);
+        if (!matchesSmartQuery(s, parsed, comp, cat)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderSchedulesContent() {
+    let filtered = getFilteredSchedules();
+    let total = filtered.length;
+    let effectiveSize = pageSize === "all" ? Math.max(total, 1) : (parseInt(pageSize, 10) || 15);
+    let totalPages = pageSize === "all" ? 1 : Math.max(1, Math.ceil(total / effectiveSize));
+    if (currentPage > totalPages) currentPage = totalPages;
+    if (currentPage < 1) currentPage = 1;
+
+    let startIdx = pageSize === "all" ? 0 : (currentPage - 1) * effectiveSize;
+    let endIdx = pageSize === "all" ? total : Math.min(startIdx + effectiveSize, total);
+    let pageItems = filtered.slice(startIdx, endIdx);
+
+    // Update meta bar with active smart query pills
+    let metaEl = document.getElementById("rec-results-meta");
+    if (metaEl) {
+      let parsed = parseSmartQuery(searchQuery);
+      let activeBadges = [
+        ...parsed.conditions.map(c => `<span class="rec-parsed-pill is-op">⚡ ${DashboardComponent.escapeHtml(c.label)}</span>`),
+        ...parsed.textTokens.map(t => `<span class="rec-parsed-pill is-txt">🔎 "${DashboardComponent.escapeHtml(t)}"</span>`)
+      ].join("");
+
+      if (total === 0) {
+        metaEl.innerHTML = `<div class="rec-meta-left"><span class="rec-meta-pill">0 schedules matched</span>${activeBadges}</div>`;
+      } else {
+        metaEl.innerHTML = `
+          <div class="rec-meta-left">
+            <span class="rec-meta-pill">
+              Showing <strong>${startIdx + 1}–${endIdx}</strong> of <strong>${total}</strong> schedules
+            </span>
+            ${activeBadges}
+          </div>
+          <span class="rec-meta-hint">${viewMode === "card" ? "✨ 3D Aurora Card View" : "📊 Colorful Table View"}</span>
+        `;
+      }
+    }
+
+    let cardsEl = document.getElementById("rec-cards-container");
+    let tbodyEl = document.getElementById("schedules-table-body");
+    let tableWrapEl = document.getElementById("rec-table-container");
+
+    if (cardsEl) cardsEl.style.display = viewMode === "card" ? "" : "none";
+    if (tableWrapEl) tableWrapEl.style.display = viewMode === "table" ? "" : "none";
+
+    let canManage = BillDeskAuth.hasCapability("CanManageMasters");
+
+    if (viewMode === "card" && cardsEl) {
+      if (pageItems.length === 0) {
+        cardsEl.innerHTML = `
+          <div class="rec-empty-state">
+            <div class="rec-empty-icon">🔍</div>
+            <h3>No recurring schedules found</h3>
+            <p>Try adjusting your search or filters, or create a new recurring schedule.</p>
+          </div>
+        `;
+      } else {
+        cardsEl.innerHTML = pageItems.map((s, idx) => {
+          let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
+          let cat = (cachedData.categories || []).find(c => c.CategoryID === s.CategoryID);
+          let catName = cat ? cat.CategoryName : "General";
+          let compName = comp ? comp.CompanyName : "-";
+          let theme = getScheduleTheme(catName, s.BillName);
+          let locDisplay = [s.CityName, s.WorkLocation].filter(Boolean).join(" • ");
+          let isActive = s.IsActive !== false;
+          let amount = (parseFloat(s.ExpectedAmount) || 0).toLocaleString("en-IN");
+          let lastPeriod = DashboardComponent.formatPeriod(s.LastGeneratedPeriod) || "None";
+
+          return `
+            <article class="rec-3d-card" style="--rec-accent:${theme.accent}; --rec-accent2:${theme.accent2}; --rec-glow:${theme.glow}; --rec-soft:${theme.bgSoft}; --rec-border:${theme.border}; animation-delay:${Math.min(idx, 12) * 28}ms;">
+              <div class="rec-card-topbar"></div>
+              <div class="rec-card-ambient"></div>
+
+              <div class="rec-card-head">
+                <div class="rec-card-cat-wrap">
+                  <span class="rec-card-icon-orb">${theme.icon}</span>
+                  <span class="rec-card-cat-pill">${DashboardComponent.escapeHtml(catName)}</span>
+                </div>
+                <div class="rec-card-badges">
+                  <span class="rec-freq-pill" style="${getFreqBadgeStyle(s.Frequency)}">${DashboardComponent.escapeHtml(s.Frequency || "Monthly")}</span>
+                  <span class="rec-status-pill ${isActive ? "is-active" : "is-paused"}">
+                    <span class="rec-status-dot"></span>
+                    ${isActive ? "Active" : "Paused"}
+                  </span>
+                </div>
+              </div>
+
+              <div class="rec-card-title-block">
+                <h3 class="rec-card-title" title="${DashboardComponent.escapeHtml(s.BillName)}">${DashboardComponent.escapeHtml(s.BillName)}</h3>
+                <div class="rec-card-sub-tags">
+                  ${s.UniqueID ? `<span class="rec-uid-chip">${DashboardComponent.escapeHtml(s.UniqueID)}</span>` : ""}
+                  ${locDisplay ? `<span class="rec-loc-chip">📍 ${DashboardComponent.escapeHtml(locDisplay)}</span>` : ""}
+                </div>
+              </div>
+
+              <div class="rec-card-amount-box">
+                <div>
+                  <div class="rec-amount-label">Expected Amount</div>
+                  <div class="rec-amount-val">₹${amount}</div>
+                </div>
+                <div class="rec-period-chip">
+                  <span>Last Period</span>
+                  <strong>${DashboardComponent.escapeHtml(lastPeriod)}</strong>
+                </div>
+              </div>
+
+              <div class="rec-card-details">
+                <div class="rec-detail-row">
+                  <span class="rec-detail-k">🏢 Company</span>
+                  <span class="rec-detail-v" title="${DashboardComponent.escapeHtml(compName)}">${DashboardComponent.escapeHtml(compName)}</span>
+                </div>
+                ${s.AccountingLedger ? `
+                  <div class="rec-detail-row">
+                    <span class="rec-detail-k">📖 Ledger</span>
+                    <span class="rec-detail-v" title="${DashboardComponent.escapeHtml(s.AccountingLedger)}">${DashboardComponent.escapeHtml(s.AccountingLedger)}</span>
+                  </div>
+                ` : ""}
+              </div>
+
+              <div class="rec-card-timeline">
+                ${formatScheduleTiming(s)}
+              </div>
+
+              <div class="rec-card-actions">
+                <button class="btn btn-sm rec-action-gen" title="Generate New Bill Cycle" onclick="RecurringComponent.generateCycle('${s.ScheduleID}')">
+                  ⚡ Generate Cycle
+                </button>
+                ${canManage ? `
+                  <button class="btn btn-sm rec-action-edit" title="Edit Schedule" onclick="RecurringComponent.openScheduleModal('${s.ScheduleID}')">
+                    ✏️ Edit
+                  </button>
+                ` : ""}
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+    }
+
+    if (viewMode === "table" && tbodyEl) {
+      if (pageItems.length === 0) {
+        tbodyEl.innerHTML = `<tr><td colspan="9" style="text-align:center; padding: 2.5rem; color: var(--slate-400);">No recurring schedules match your filters.</td></tr>`;
+      } else {
+        tbodyEl.innerHTML = pageItems.map(s => {
+          let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
+          let cat = (cachedData.categories || []).find(c => c.CategoryID === s.CategoryID);
+          let catName = cat ? cat.CategoryName : "-";
+          let theme = getScheduleTheme(catName, s.BillName);
+          let locDisplay = [s.CityName, s.WorkLocation].filter(Boolean).join(" • ");
+          let isActive = s.IsActive !== false;
+
+          return `
+            <tr data-id="${s.ScheduleID}" style="--row-accent:${theme.accent};">
+              <td class="rec-table-accent-cell">
+                <div style="display:flex; align-items:flex-start; gap:0.65rem;">
+                  <span class="rec-table-icon" style="background:${theme.bgSoft}; border-color:${theme.border};">${theme.icon}</span>
+                  <div>
+                    <strong style="color:#f8fafc;">${DashboardComponent.escapeHtml(s.BillName)}</strong>
+                    <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap; margin-top:4px;">
+                      ${s.UniqueID ? `<span class="rec-uid-chip">${DashboardComponent.escapeHtml(s.UniqueID)}</span>` : ""}
+                      ${locDisplay ? `<span style="font-size:0.72rem; color:var(--slate-400);">📍 ${DashboardComponent.escapeHtml(locDisplay)}</span>` : ""}
+                    </div>
+                  </div>
+                </div>
+              </td>
+              <td>
+                <div style="color:#e2e8f0;">${comp ? DashboardComponent.escapeHtml(comp.CompanyName) : "-"}</div>
+                ${s.AccountingLedger ? `<div style="font-size:0.72rem; color:var(--slate-400); margin-top:2px;" title="Ledger">📖 ${DashboardComponent.escapeHtml(s.AccountingLedger)}</div>` : ""}
+              </td>
+              <td><span class="badge" style="background:${theme.bgSoft}; color:${theme.accent2}; border:1px solid ${theme.border};">${DashboardComponent.escapeHtml(catName)}</span></td>
+              <td><span class="badge" style="${getFreqBadgeStyle(s.Frequency)}">${DashboardComponent.escapeHtml(s.Frequency)}</span></td>
+              <td>${formatScheduleTiming(s)}</td>
+              <td><strong style="color:#34d399; font-size:0.95rem;">₹${(parseFloat(s.ExpectedAmount) || 0).toLocaleString("en-IN")}</strong></td>
+              <td><span class="badge badge-draft">${DashboardComponent.formatPeriod(s.LastGeneratedPeriod) || "None"}</span></td>
+              <td>
+                <span class="rec-status-pill ${isActive ? "is-active" : "is-paused"}">
+                  <span class="rec-status-dot"></span>
+                  ${isActive ? "Active" : "Paused"}
+                </span>
+              </td>
+              <td>
+                <div style="display: flex; gap: 0.4rem;">
+                  <button class="btn btn-sm rec-action-gen" style="padding:0.35rem 0.65rem;" title="Generate New Bill Cycle" onclick="RecurringComponent.generateCycle('${s.ScheduleID}')">
+                    ⚡ Generate Cycle
+                  </button>
+                  ${canManage ? `
+                    <button class="btn btn-sm rec-action-edit" style="padding:0.35rem 0.65rem;" title="Edit Schedule" onclick="RecurringComponent.openScheduleModal('${s.ScheduleID}')">
+                      Edit
+                    </button>
+                  ` : ""}
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join("");
+      }
+    }
+
+    renderPaginationBar(total, totalPages);
+  }
+
+  function renderPaginationBar(total, totalPages) {
+    let bar = document.getElementById("rec-pagination-bar");
+    if (!bar) return;
+    if (total === 0 || pageSize === "all" || totalPages <= 1) {
+      bar.innerHTML = "";
+      return;
+    }
+
+    let pages = [];
+    if (totalPages <= 7) {
+      for (let i = 1; i <= totalPages; i++) pages.push(i);
+    } else {
+      pages.push(1);
+      if (currentPage > 3) pages.push("...");
+      let start = Math.max(2, currentPage - 1);
+      let end = Math.min(totalPages - 1, currentPage + 1);
+      for (let i = start; i <= end; i++) pages.push(i);
+      if (currentPage < totalPages - 2) pages.push("...");
+      pages.push(totalPages);
+    }
+
+    bar.innerHTML = `
+      <div class="rec-page-info">Page <strong>${currentPage}</strong> of <strong>${totalPages}</strong></div>
+      <div class="rec-page-controls">
+        <button type="button" class="rec-page-btn" ${currentPage <= 1 ? "disabled" : ""} onclick="RecurringComponent.goToPage(${currentPage - 1})">‹ Prev</button>
+        ${pages.map(p => p === "..."
+          ? `<span class="rec-page-ellipsis">…</span>`
+          : `<button type="button" class="rec-page-btn ${p === currentPage ? "active" : ""}" onclick="RecurringComponent.goToPage(${p})">${p}</button>`
+        ).join("")}
+        <button type="button" class="rec-page-btn" ${currentPage >= totalPages ? "disabled" : ""} onclick="RecurringComponent.goToPage(${currentPage + 1})">Next ›</button>
       </div>
     `;
   }
 
-  function filterTable() {
-    let search = (document.getElementById("schedule-search")?.value || "").toLowerCase();
-    let freq = document.getElementById("schedule-filter-freq")?.value || "";
-    let rows = document.querySelectorAll("#schedules-table tbody tr[data-id]");
+  function filterTable(resetPage = true) {
+    searchQuery = document.getElementById("schedule-search")?.value || "";
+    filterFreq = document.getElementById("schedule-filter-freq")?.value || "";
+    filterStatus = document.getElementById("schedule-filter-status")?.value || "";
+    let clearBtn = document.getElementById("rec-search-clear");
+    if (clearBtn) clearBtn.style.display = searchQuery ? "" : "none";
+    if (resetPage) currentPage = 1;
+    renderSchedulesContent();
+  }
 
-    rows.forEach(r => {
-      let matchSearch = !search || r.getAttribute("data-search").includes(search);
-      let matchFreq = !freq || r.getAttribute("data-freq") === freq;
-      r.style.display = (matchSearch && matchFreq) ? "" : "none";
-    });
+  function clearSearch() {
+    searchQuery = "";
+    let input = document.getElementById("schedule-search");
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
+    let clearBtn = document.getElementById("rec-search-clear");
+    if (clearBtn) clearBtn.style.display = "none";
+    currentPage = 1;
+    renderSchedulesContent();
+  }
+
+  function applyQuickSearch(expr) {
+    let input = document.getElementById("schedule-search");
+    if (!input) return;
+    let cur = input.value.trim();
+    if (cur.includes(expr)) {
+      input.value = cur.replace(expr, "").replace(/\s+/g, " ").trim();
+    } else {
+      input.value = cur ? `${cur} ${expr}` : expr;
+    }
+    filterTable(true);
+    input.focus();
+  }
+
+  function toggleSearchHelp() {
+    let pop = document.getElementById("rec-search-help-pop");
+    if (!pop) return;
+    pop.style.display = pop.style.display === "none" ? "block" : "none";
+  }
+
+  function setViewMode(mode) {
+    if (mode !== "card" && mode !== "table") return;
+    viewMode = mode;
+    try {
+      localStorage.setItem("billdesk_recurring_view", mode);
+    } catch (e) {}
+    let cardBtn = document.getElementById("rec-btn-card");
+    let tableBtn = document.getElementById("rec-btn-table");
+    if (cardBtn) cardBtn.classList.toggle("active", mode === "card");
+    if (tableBtn) tableBtn.classList.toggle("active", mode === "table");
+    renderSchedulesContent();
+  }
+
+  function setPageSize(val) {
+    pageSize = val === "all" ? "all" : (parseInt(val, 10) || 15);
+    currentPage = 1;
+    renderSchedulesContent();
+  }
+
+  function goToPage(page) {
+    currentPage = page;
+    renderSchedulesContent();
+    let shell = document.querySelector(".rec-main-shell");
+    if (shell) shell.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function getOrdinal(n) {
@@ -1273,6 +1959,12 @@ const RecurringComponent = (function () {
   return {
     render: render,
     filterTable: filterTable,
+    clearSearch: clearSearch,
+    applyQuickSearch: applyQuickSearch,
+    toggleSearchHelp: toggleSearchHelp,
+    setViewMode: setViewMode,
+    setPageSize: setPageSize,
+    goToPage: goToPage,
     openScheduleModal: openScheduleModal,
     saveSchedule: saveSchedule,
     generateCycle: generateCycle,
