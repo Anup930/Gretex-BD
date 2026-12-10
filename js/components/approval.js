@@ -14,6 +14,10 @@ const ApprovalComponent = (function () {
   let currentPage = 1;
   let searchQuery = "";
   let filterVariance = "";
+  let historyRange = "3m"; // Default: 3 months ("3m", "6m", "1y", "all", "custom")
+  let historyFromDate = "";
+  let historyToDate = "";
+  let activeReviewCycleId = null;
 
   const FIELD_ALIASES = {
     amount: "amount", amt: "amount", invoice: "amount", actual: "amount",
@@ -414,16 +418,175 @@ const ApprovalComponent = (function () {
     document.querySelector(".rec-main-shell")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  function getCycleRefDate(c) {
+    let raw = c.InvoiceDate || c.DueDate || c.CreatedAt || "";
+    if (raw) {
+      let d = new Date(raw);
+      if (!isNaN(d.getTime())) return d;
+    }
+    let pk = String(c.PeriodKey || "");
+    let m = pk.match(/^(\d{4})-(\d{2})/);
+    if (m) return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, 1);
+    let q = pk.match(/^(\d{4})-Q(\d)/i);
+    if (q) return new Date(parseInt(q[1], 10), (parseInt(q[2], 10) - 1) * 3, 1);
+    return null;
+  }
+
+  function getHistoryCycles(cycle) {
+    let all = (cachedData?.billCycles || []).filter(c => {
+      if (c.BillCycleID === cycle.BillCycleID) return false;
+      if (cycle.ScheduleID && c.ScheduleID) return c.ScheduleID === cycle.ScheduleID;
+      return (c.VendorName === cycle.VendorName && c.BillName === cycle.BillName);
+    });
+
+    all.sort((a, b) => {
+      let da = getCycleRefDate(a)?.getTime() || 0;
+      let db = getCycleRefDate(b)?.getTime() || 0;
+      return db - da;
+    });
+
+    if (historyRange === "all") return all;
+
+    let now = new Date();
+    if (historyRange === "custom") {
+      let fromMs = historyFromDate ? new Date(historyFromDate + "T00:00:00").getTime() : null;
+      let toMs = historyToDate ? new Date(historyToDate + "T23:59:59").getTime() : null;
+      return all.filter(c => {
+        let d = getCycleRefDate(c);
+        if (!d) return false;
+        let t = d.getTime();
+        if (fromMs && t < fromMs) return false;
+        if (toMs && t > toMs) return false;
+        return true;
+      });
+    }
+
+    let monthsBack = historyRange === "1y" ? 12 : (historyRange === "6m" ? 6 : 3);
+    let cutoff = new Date(now.getFullYear(), now.getMonth() - monthsBack, now.getDate()).getTime();
+    return all.filter(c => {
+      let d = getCycleRefDate(c);
+      return d ? d.getTime() >= cutoff : false;
+    });
+  }
+
+  function renderHistorySection(cycle) {
+    let list = getHistoryCycles(cycle);
+    let curAmt = parseFloat(cycle.ActualAmount) || parseFloat(cycle.NetPayable) || 0;
+    let amounts = list.map(p => parseFloat(p.ActualAmount) || parseFloat(p.NetPayable) || parseFloat(p.ExpectedAmount) || 0);
+    let totalAmt = amounts.reduce((s, v) => s + v, 0);
+    let avgAmt = amounts.length > 0 ? Math.round(totalAmt / amounts.length) : 0;
+    let minAmt = amounts.length > 0 ? Math.min(...amounts) : 0;
+    let maxAmt = amounts.length > 0 ? Math.max(...amounts) : 0;
+
+    let rangeLabel = historyRange === "3m" ? "Last 3 Months" : (historyRange === "6m" ? "Last 6 Months" : (historyRange === "1y" ? "Last 1 Year" : (historyRange === "all" ? "All Time" : "Custom Range")));
+
+    return `
+      <div class="appr-history-panel">
+        <div class="appr-history-head">
+          <div>
+            <h4 style="margin:0; color:#f8fafc; font-size:0.9rem;">📜 Past Bills &amp; Payment History <span style="color:#38bdf8; font-weight:700;">(${rangeLabel})</span></h4>
+            <div style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">Showing previous cycles for ${DashboardComponent.escapeHtml(cycle.BillName)}</div>
+          </div>
+          <div class="appr-history-filters">
+            <button type="button" class="appr-range-btn ${historyRange === "3m" ? "active" : ""}" onclick="ApprovalComponent.setHistoryRange('3m')">3 Months</button>
+            <button type="button" class="appr-range-btn ${historyRange === "6m" ? "active" : ""}" onclick="ApprovalComponent.setHistoryRange('6m')">6 Months</button>
+            <button type="button" class="appr-range-btn ${historyRange === "1y" ? "active" : ""}" onclick="ApprovalComponent.setHistoryRange('1y')">1 Year</button>
+            <button type="button" class="appr-range-btn ${historyRange === "all" ? "active" : ""}" onclick="ApprovalComponent.setHistoryRange('all')">All Time</button>
+            <button type="button" class="appr-range-btn ${historyRange === "custom" ? "active" : ""}" onclick="ApprovalComponent.setHistoryRange('custom')">📅 Date Range</button>
+          </div>
+        </div>
+
+        ${historyRange === "custom" ? `
+          <div class="appr-custom-dates">
+            <label style="font-size:0.74rem; color:#94a3b8;">From:
+              <input type="date" id="appr-hist-from" class="form-control" style="display:inline-block; width:auto; padding:0.25rem 0.5rem; font-size:0.75rem;" value="${historyFromDate}" onchange="ApprovalComponent.updateCustomHistoryRange()">
+            </label>
+            <label style="font-size:0.74rem; color:#94a3b8;">To:
+              <input type="date" id="appr-hist-to" class="form-control" style="display:inline-block; width:auto; padding:0.25rem 0.5rem; font-size:0.75rem;" value="${historyToDate}" onchange="ApprovalComponent.updateCustomHistoryRange()">
+            </label>
+          </div>
+        ` : ""}
+
+        <div class="appr-history-kpis">
+          <div class="appr-hkpi"><span>Bills Found</span><strong>${list.length}</strong></div>
+          <div class="appr-hkpi"><span>Total Value</span><strong style="color:#34d399;">₹${totalAmt.toLocaleString("en-IN")}</strong></div>
+          <div class="appr-hkpi"><span>Average</span><strong style="color:#38bdf8;">₹${avgAmt.toLocaleString("en-IN")}</strong></div>
+          <div class="appr-hkpi"><span>Min – Max</span><strong>₹${minAmt.toLocaleString("en-IN")} – ₹${maxAmt.toLocaleString("en-IN")}</strong></div>
+        </div>
+
+        <div class="table-responsive" style="max-height:210px; overflow-y:auto; border:1px solid rgba(148,163,184,0.2); border-radius:10px;">
+          <table class="data-table rec-colorful-table" style="font-size:0.76rem;">
+            <thead>
+              <tr>
+                <th>Period</th>
+                <th>Bill / Due Date</th>
+                <th>Invoice #</th>
+                <th>Expected</th>
+                <th>Billed / Paid</th>
+                <th>vs Current</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center; color:#94a3b8; padding:1.1rem;">No past bills found in ${rangeLabel.toLowerCase()}. Try switching to 6 Months, 1 Year, or All Time.</td></tr>` : ""}
+              ${list.map(p => {
+                let pAmt = parseFloat(p.ActualAmount) || parseFloat(p.NetPayable) || parseFloat(p.ExpectedAmount) || 0;
+                let pExp = parseFloat(p.ExpectedAmount) || 0;
+                let diffPct = pAmt > 0 ? (((curAmt - pAmt) / pAmt) * 100).toFixed(1) : null;
+                let diffBadge = diffPct !== null
+                  ? `<span style="font-weight:700; color:${Math.abs(diffPct) > 10 ? "#fb7185" : "#34d399"};">${diffPct > 0 ? "+" : ""}${diffPct}%</span>`
+                  : "-";
+                let dt = p.InvoiceDate || p.DueDate || p.CreatedAt;
+                return `
+                  <tr>
+                    <td><span class="badge badge-draft">${DashboardComponent.formatPeriod(p.PeriodKey)}</span></td>
+                    <td style="color:#cbd5e1;">${DashboardComponent.formatDate(dt)}</td>
+                    <td><code>${DashboardComponent.escapeHtml(p.InvoiceNumber || "-")}</code></td>
+                    <td style="color:#94a3b8;">₹${pExp.toLocaleString("en-IN")}</td>
+                    <td><strong style="color:#34d399;">₹${pAmt.toLocaleString("en-IN")}</strong></td>
+                    <td>${diffBadge}</td>
+                    <td>${DashboardComponent.renderStatusBadge(p.Status)}</td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function setHistoryRange(range) {
+    historyRange = range;
+    if (range === "custom" && !historyFromDate && !historyToDate) {
+      let now = new Date();
+      historyToDate = now.toISOString().slice(0, 10);
+      historyFromDate = new Date(now.getFullYear(), now.getMonth() - 3, now.getDate()).toISOString().slice(0, 10);
+    }
+    refreshHistoryPanel();
+  }
+
+  function updateCustomHistoryRange() {
+    historyFromDate = document.getElementById("appr-hist-from")?.value || "";
+    historyToDate = document.getElementById("appr-hist-to")?.value || "";
+    refreshHistoryPanel();
+  }
+
+  function refreshHistoryPanel() {
+    let wrap = document.getElementById("appr-history-wrapper");
+    if (!wrap || !activeReviewCycleId) return;
+    let cycle = (cachedData?.billCycles || []).find(c => c.BillCycleID === activeReviewCycleId);
+    if (!cycle) return;
+    wrap.innerHTML = renderHistorySection(cycle);
+  }
+
   function openReviewModal(cycleId, taskId) {
     let cycle = (cachedData?.billCycles || []).find(c => c.BillCycleID === cycleId);
     if (!cycle) return;
+    activeReviewCycleId = cycleId;
+    historyRange = "3m";
 
     let attachment = (cachedData?.attachments || []).find(a => a.BillCycleID === cycleId);
-
-    // Fetch Last 3 Paid cycles for this schedule (FR-016)
-    let pastCycles = (cachedData?.billCycles || [])
-      .filter(c => c.ScheduleID === cycle.ScheduleID && (c.Status === "Paid" || c.Status === "PartiallyPaid") && c.BillCycleID !== cycleId)
-      .slice(-3);
 
     let actualAmt = parseFloat(cycle.ActualAmount) || 0;
     let expectedAmt = parseFloat(cycle.ExpectedAmount) || 0;
@@ -489,14 +652,14 @@ const ApprovalComponent = (function () {
                 </table>
               </div>
 
-              <!-- Right: Verification Evidence & History -->
+              <!-- Right: Verification Evidence -->
               <div class="panel-card">
                 <h4>
                   <span>2. Invoice Document Evidence</span>
                   <span class="badge badge-paid">Document Attached</span>
                 </h4>
                 
-                <div style="background:rgba(255, 255, 255, 0.04); border:1px solid rgba(255, 255, 255, 0.12); border-radius:var(--radius-md); padding:0.85rem; margin-bottom:1rem;">
+                <div style="background:rgba(255, 255, 255, 0.04); border:1px solid rgba(255, 255, 255, 0.12); border-radius:var(--radius-md); padding:0.85rem; margin-bottom:0.75rem;">
                   <div style="font-size:0.82rem; font-weight:600; color:#f1f5f9;">File: ${attachment ? DashboardComponent.escapeHtml(attachment.FileName) : (cycle.InvoiceFileID || "Invoice_Attached.pdf")}</div>
                   <div style="font-size:0.75rem; color:#94a3b8; margin-top:0.25rem;">Uploaded by: ${cycle.ReviewedBy || "Operator"}</div>
                   <div style="margin-top:0.5rem;">
@@ -504,34 +667,15 @@ const ApprovalComponent = (function () {
                     <span class="badge badge-approved">✓ Currency: INR</span>
                   </div>
                 </div>
-
-                <!-- Last 3 Payments Comparison (FR-016) -->
-                <h4>3. Historical Payments (Last 3 Cycles)</h4>
-                <div class="table-responsive" style="max-height:140px; overflow-y:auto; border:1px solid var(--slate-200); border-radius:var(--radius-sm);">
-                  <table class="data-table" style="font-size:0.75rem;">
-                    <thead>
-                      <tr>
-                        <th>Period</th>
-                        <th>Inv #</th>
-                        <th>Amount Paid</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${pastCycles.length === 0 ? `<tr><td colspan="4" style="text-align:center; color:var(--slate-400); padding:0.75rem;">No prior payment history for this recurring schedule.</td></tr>` : ""}
-                      ${pastCycles.map(p => `
-                        <tr>
-                          <td>${DashboardComponent.formatPeriod(p.PeriodKey)}</td>
-                          <td>${p.InvoiceNumber || "-"}</td>
-                          <td>₹${(parseFloat(p.ActualAmount) || 0).toLocaleString("en-IN")}</td>
-                          <td><span class="badge badge-paid">${p.Status}</span></td>
-                        </tr>
-                      `).join("")}
-                    </tbody>
-                  </table>
+                <div style="font-size:0.76rem; color:#94a3b8; line-height:1.45;">
+                  💡 Tip: Compare the current invoice amount against previous cycles in the <strong>Past Bills History</strong> panel below (default: Last 3 Months).
                 </div>
-
               </div>
+            </div>
+
+            <!-- Bottom Full-Width Past Bills & Payment History (3M / 6M / 1Y / All / Custom Range) -->
+            <div id="appr-history-wrapper" style="margin-top:1.1rem;">
+              ${renderHistorySection(cycle)}
             </div>
 
             <!-- Decision Comment Box -->
@@ -598,6 +742,8 @@ const ApprovalComponent = (function () {
     setViewMode: setViewMode,
     setPageSize: setPageSize,
     goToPage: goToPage,
+    setHistoryRange: setHistoryRange,
+    updateCustomHistoryRange: updateCustomHistoryRange,
     openReviewModal: openReviewModal,
     submitDecision: submitDecision
   };
