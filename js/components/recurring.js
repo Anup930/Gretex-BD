@@ -5,15 +5,86 @@
 
 const RecurringComponent = (function () {
   let cachedData = null;
-  let viewMode = "card";
+  let viewMode = "table"; // Default compact table view for fast scanning
   try {
-    viewMode = localStorage.getItem("billdesk_recurring_view") || "card";
+    let savedView = localStorage.getItem("billdesk_recurring_view");
+    if (savedView === "card" || savedView === "table") viewMode = savedView;
   } catch (e) {}
   let pageSize = 15; // Default 15 entries; user can change to 20, 50, 100, 200, or "all"
   let currentPage = 1;
   let searchQuery = "";
   let filterFreq = "";
   let filterStatus = "";
+  let selectedDayFilter = null; // Day (1..31) selected on Monthly Timeline
+
+  function cleanText(str) {
+    return String(str || "")
+      .replace(/brocking/gi, m => (m[0] === "B" ? "Broking" : "broking"))
+      .replace(/connecttion/gi, m => (m[0] === "C" ? "Connection" : "connection"))
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function formatINR(val) {
+    return "₹" + (parseFloat(val) || 0).toLocaleString("en-IN", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+  }
+
+  function normalizeCompanyKey(name) {
+    return cleanText(name).toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  function isScheduleDueInMonth(s, year, month0) {
+    if (s.IsActive === false) return false;
+    let freq = (s.Frequency || "Monthly").toLowerCase();
+    if (freq === "monthly" || freq === "weekly") return true;
+    if (freq === "one-time" || freq === "onetime") {
+      if (s.SpecificDueDate) {
+        let d = new Date(s.SpecificDueDate);
+        if (!isNaN(d.getTime())) return d.getFullYear() === year && d.getMonth() === month0;
+      }
+      return !s.LastGeneratedPeriod;
+    }
+    if (freq === "quarterly") {
+      if (s.StartDate) {
+        let sd = new Date(s.StartDate);
+        if (!isNaN(sd.getTime())) {
+          let diffMonths = (year - sd.getFullYear()) * 12 + (month0 - sd.getMonth());
+          return diffMonths >= 0 && diffMonths % 3 === 0;
+        }
+      }
+      return (month0 % 3) === 2 || (month0 % 3) === 0; // Quarter boundary months
+    }
+    if (freq === "yearly") {
+      if (s.StartDate) {
+        let sd = new Date(s.StartDate);
+        if (!isNaN(sd.getTime())) return sd.getMonth() === month0;
+      }
+      return month0 === 2; // FY end (March) default if no StartDate
+    }
+    return true;
+  }
+
+  function getDueDayInMonth(s, year, month0) {
+    let daysInMonth = new Date(year, month0 + 1, 0).getDate();
+    let rule = s.DueRule || "GenerationPlusDays";
+    if (rule === "SpecificDates" && s.SpecificDueDate) {
+      let d = new Date(s.SpecificDueDate);
+      if (!isNaN(d.getTime())) return Math.min(d.getDate(), daysInMonth);
+    }
+    if (rule === "FixedCalendarDay" || rule === "MonthEnd") {
+      if (s.DueCalendarDay === "last") return daysInMonth;
+      return Math.min(parseInt(s.DueCalendarDay || s.DueDay || 10, 10) || 10, daysInMonth);
+    }
+    if (rule === "ImmediateSameDay") {
+      return Math.min(parseInt(s.GenerationDay || s.DueDay || 1, 10) || 1, daysInMonth);
+    }
+    let gen = parseInt(s.GenerationDay || s.DueDay || 10, 10) || 10;
+    let dueIn = parseInt(s.DueInDays || 0, 10) || 0;
+    return Math.min(gen + dueIn, daysInMonth);
+  }
 
   const CATEGORY_THEMES = [
     {
@@ -114,70 +185,97 @@ const RecurringComponent = (function () {
     cachedData = (typeof BillDeskDataStore !== "undefined" && BillDeskDataStore.isLoaded) ? BillDeskDataStore.getData() : await BillDeskAPI.getInitialData();
     let schedules = cachedData.recurringSchedules || [];
 
-    // Compute vibrant KPI summary stats
-    let activeCount = schedules.filter(s => s.IsActive !== false).length;
-    let pausedCount = schedules.length - activeCount;
-    let totalExpected = schedules.filter(s => s.IsActive !== false).reduce((sum, s) => sum + (parseFloat(s.ExpectedAmount) || 0), 0);
-    let monthlyCount = schedules.filter(s => s.Frequency === "Monthly").length;
-    let otherFreqCount = schedules.length - monthlyCount;
-    let uniqueCompanies = new Set(schedules.map(s => s.CompanyID).filter(Boolean)).size;
-    let uniqueCats = new Set(schedules.map(s => s.CategoryID).filter(Boolean)).size;
+    let now = new Date();
+    let curYear = now.getFullYear();
+    let curMonth0 = now.getMonth();
+    let todayDay = now.getDate();
+    let daysInMonth = new Date(curYear, curMonth0 + 1, 0).getDate();
+    let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let curPeriodPrefix = `${curYear}-${String(curMonth0 + 1).padStart(2, "0")}`;
+
+    // Build daily due buckets for current month (only schedules actually due this month)
+    let dayTotals = Array(daysInMonth + 1).fill(0);
+    let dayCounts = Array(daysInMonth + 1).fill(0);
+    let thisMonthTotal = 0;
+    let thisMonthCount = 0;
+
+    let entityKeys = new Set();
+    let activeCount = 0;
+    schedules.forEach(s => {
+      let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
+      if (comp && comp.CompanyName) entityKeys.add(normalizeCompanyKey(comp.CompanyName));
+      if (s.IsActive !== false) activeCount++;
+      if (isScheduleDueInMonth(s, curYear, curMonth0)) {
+        let amt = parseFloat(s.ExpectedAmount) || 0;
+        let dueDay = getDueDayInMonth(s, curYear, curMonth0);
+        dayTotals[dueDay] += amt;
+        dayCounts[dueDay] += 1;
+        thisMonthTotal += amt;
+        thisMonthCount += 1;
+      }
+    });
+    let maxDayAmt = Math.max(...dayTotals, 1);
 
     container.innerHTML = `
       <div class="view-header rec-hero-header">
         <div class="view-title-group">
-          <div class="rec-title-badge">⚡ RECURRING CONTROL CENTER</div>
           <h1>Recurring Schedule Register</h1>
-          <p>Master registry of recurring obligations, cycle generation rules, and payment owners.</p>
+          <p>${schedules.length} schedules (${activeCount} active) • ${entityKeys.size} distinct entities • ${monthNames[curMonth0]} ${curYear}</p>
         </div>
         <div class="view-actions">
           ${BillDeskAuth.hasCapability("CanManageMasters") ? `
             <button class="btn btn-secondary rec-btn-glass" onclick="RecurringComponent.autoGenerateDue()" title="Automatically generate all due bill cycles for active schedules">
-              ⚡ Auto-Generate Due
+              Auto-Generate Due
             </button>
             <button class="btn btn-secondary rec-btn-glass" onclick="RecurringComponent.openImportModal()">
-              📥 Import Schedules
+              Import
             </button>
             <button class="btn btn-primary rec-btn-glow" onclick="RecurringComponent.openScheduleModal()">
-              + Create Recurring Schedule
+              + New Schedule
             </button>
           ` : ""}
         </div>
       </div>
 
-      <!-- Colorful 3D KPI Summary Strip -->
-      <div class="rec-kpi-strip">
-        <div class="rec-kpi-card theme-blue">
-          <div class="rec-kpi-icon">📋</div>
-          <div class="rec-kpi-body">
-            <div class="rec-kpi-label">Total Schedules</div>
-            <div class="rec-kpi-value">${schedules.length}</div>
-            <div class="rec-kpi-sub">${activeCount} Active • ${pausedCount} Paused</div>
+      <!-- Monthly Due Timeline Bar Chart -->
+      <div class="rec-timeline-panel">
+        <div class="rec-timeline-head">
+          <div>
+            <div class="rec-timeline-title">Due This Month (${monthNames[curMonth0]} ${curYear})</div>
+            <div class="rec-timeline-total">${formatINR(thisMonthTotal)}</div>
+            <div class="rec-timeline-sub">${thisMonthCount} schedules due this month • Click any day bar to filter</div>
+          </div>
+          <div class="rec-timeline-legend">
+            <span class="rec-leg-item"><span class="rec-leg-dot" style="background:var(--overdue);"></span>Overdue</span>
+            <span class="rec-leg-item"><span class="rec-leg-dot" style="background:var(--due-soon);"></span>Due Soon (3d)</span>
+            <span class="rec-leg-item"><span class="rec-leg-dot" style="background:var(--accent);"></span>Upcoming</span>
+            ${selectedDayFilter ? `<button type="button" class="btn btn-sm btn-secondary" onclick="RecurringComponent.selectTimelineDay(null)" style="padding:0.2rem 0.55rem; font-size:0.72rem;">Clear Day ${selectedDayFilter}</button>` : ""}
           </div>
         </div>
-        <div class="rec-kpi-card theme-emerald">
-          <div class="rec-kpi-icon">💰</div>
-          <div class="rec-kpi-body">
-            <div class="rec-kpi-label">Active Expected Value</div>
-            <div class="rec-kpi-value">₹${totalExpected.toLocaleString("en-IN")}</div>
-            <div class="rec-kpi-sub">Across ${activeCount} active obligations</div>
-          </div>
-        </div>
-        <div class="rec-kpi-card theme-purple">
-          <div class="rec-kpi-icon">🔄</div>
-          <div class="rec-kpi-body">
-            <div class="rec-kpi-label">Cycle Cadence</div>
-            <div class="rec-kpi-value">${monthlyCount} <span style="font-size:0.85rem; font-weight:600; opacity:0.88;">Monthly</span></div>
-            <div class="rec-kpi-sub">${otherFreqCount} Quarterly / Yearly / One-Time</div>
-          </div>
-        </div>
-        <div class="rec-kpi-card theme-amber">
-          <div class="rec-kpi-icon">🏢</div>
-          <div class="rec-kpi-body">
-            <div class="rec-kpi-label">Entity &amp; Spend Coverage</div>
-            <div class="rec-kpi-value">${uniqueCompanies} <span style="font-size:0.85rem; font-weight:600; opacity:0.88;">Entities</span></div>
-            <div class="rec-kpi-sub">${uniqueCats} Expense Categories</div>
-          </div>
+        <div class="rec-timeline-bars" id="rec-timeline-bars">
+          ${Array.from({ length: daysInMonth }, (_, i) => {
+            let d = i + 1;
+            let amt = dayTotals[d];
+            let cnt = dayCounts[d];
+            let hPct = amt > 0 ? Math.max(10, Math.round((amt / maxDayAmt) * 100)) : 4;
+            let stateCls = "";
+            if (amt > 0) {
+              if (d < todayDay) stateCls = "is-overdue";
+              else if (d <= todayDay + 3) stateCls = "is-soon";
+              else stateCls = "is-upcoming";
+            }
+            let isToday = d === todayDay ? "is-today" : "";
+            let isActive = selectedDayFilter === d ? "active" : "";
+            let tip = amt > 0 ? `Day ${d} ${monthNames[curMonth0]} • ${formatINR(amt)} (${cnt} bill${cnt > 1 ? "s" : ""})` : `Day ${d} • No dues`;
+            return `
+              <button type="button" class="rec-tbar-col ${isToday} ${isActive}" data-day="${d}" data-tip="${tip}" onclick="RecurringComponent.selectTimelineDay(${d})">
+                <div class="rec-tbar-track">
+                  <div class="rec-tbar-fill ${stateCls}" style="height:${hPct}%;"></div>
+                </div>
+                <span class="rec-tbar-day">${d}</span>
+              </button>
+            `;
+          }).join("")}
         </div>
       </div>
 
@@ -259,9 +357,9 @@ const RecurringComponent = (function () {
         <!-- Card View Container -->
         <div id="rec-cards-container" class="rec-cards-grid" style="${viewMode === "card" ? "" : "display:none;"}"></div>
 
-        <!-- Table View Container -->
+        <!-- Table View Container (Default Compact Table) -->
         <div id="rec-table-container" class="table-responsive" style="${viewMode === "table" ? "" : "display:none;"}">
-          <table class="data-table rec-colorful-table" id="schedules-table">
+          <table class="data-table rec-colorful-table rec-compact-table" id="schedules-table">
             <thead>
               <tr>
                 <th>Bill Name</th>
@@ -269,7 +367,7 @@ const RecurringComponent = (function () {
                 <th>Category</th>
                 <th>Frequency</th>
                 <th>Gen Day → Due Day</th>
-                <th>Expected Amount</th>
+                <th style="text-align:right;">Expected Amount</th>
                 <th>Last Period</th>
                 <th>Status</th>
                 <th>Actions</th>
@@ -282,6 +380,7 @@ const RecurringComponent = (function () {
         <!-- Pagination Bar -->
         <div id="rec-pagination-bar" class="rec-pagination-bar"></div>
       </div>
+      <div id="rec-drawer-host"></div>
     `;
 
     renderSchedulesContent();
@@ -508,11 +607,20 @@ const RecurringComponent = (function () {
   function getFilteredSchedules() {
     let schedules = (cachedData && cachedData.recurringSchedules) ? cachedData.recurringSchedules : [];
     let parsed = parseSmartQuery(searchQuery);
+    let now = new Date();
+    let curYear = now.getFullYear();
+    let curMonth0 = now.getMonth();
+
     return schedules.filter(s => {
       if (filterFreq && s.Frequency !== filterFreq) return false;
       let isActive = s.IsActive !== false;
       if (filterStatus === "active" && !isActive) return false;
       if (filterStatus === "paused" && isActive) return false;
+
+      if (selectedDayFilter !== null) {
+        if (!isScheduleDueInMonth(s, curYear, curMonth0)) return false;
+        if (getDueDayInMonth(s, curYear, curMonth0) !== selectedDayFilter) return false;
+      }
 
       if (parsed.conditions.length > 0 || parsed.textTokens.length > 0) {
         let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
@@ -581,12 +689,13 @@ const RecurringComponent = (function () {
         cardsEl.innerHTML = pageItems.map((s, idx) => {
           let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
           let cat = (cachedData.categories || []).find(c => c.CategoryID === s.CategoryID);
-          let catName = cat ? cat.CategoryName : "General";
-          let compName = comp ? comp.CompanyName : "-";
-          let theme = getScheduleTheme(catName, s.BillName);
-          let locDisplay = [s.CityName, s.WorkLocation].filter(Boolean).join(" • ");
+          let catName = cleanText(cat ? cat.CategoryName : "General");
+          let compName = cleanText(comp ? comp.CompanyName : "-");
+          let billName = cleanText(s.BillName);
+          let theme = getScheduleTheme(catName, billName);
+          let locDisplay = cleanText([s.CityName, s.WorkLocation].filter(Boolean).join(" • "));
           let isActive = s.IsActive !== false;
-          let amount = (parseFloat(s.ExpectedAmount) || 0).toLocaleString("en-IN");
+          let amount = formatINR(s.ExpectedAmount);
           let lastPeriod = DashboardComponent.formatPeriod(s.LastGeneratedPeriod) || "None";
 
           return `
@@ -609,7 +718,7 @@ const RecurringComponent = (function () {
               </div>
 
               <div class="rec-card-title-block">
-                <h3 class="rec-card-title" title="${DashboardComponent.escapeHtml(s.BillName)}">${DashboardComponent.escapeHtml(s.BillName)}</h3>
+                <h3 class="rec-card-title" title="${DashboardComponent.escapeHtml(billName)}">${DashboardComponent.escapeHtml(billName)}</h3>
                 <div class="rec-card-sub-tags">
                   ${s.UniqueID ? `<span class="rec-uid-chip">${DashboardComponent.escapeHtml(s.UniqueID)}</span>` : ""}
                   ${locDisplay ? `<span class="rec-loc-chip">📍 ${DashboardComponent.escapeHtml(locDisplay)}</span>` : ""}
@@ -619,7 +728,7 @@ const RecurringComponent = (function () {
               <div class="rec-card-amount-box">
                 <div>
                   <div class="rec-amount-label">Expected Amount</div>
-                  <div class="rec-amount-val">₹${amount}</div>
+                  <div class="rec-amount-val">${amount}</div>
                 </div>
                 <div class="rec-period-chip">
                   <span>Last Period</span>
@@ -667,33 +776,32 @@ const RecurringComponent = (function () {
         tbodyEl.innerHTML = pageItems.map(s => {
           let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
           let cat = (cachedData.categories || []).find(c => c.CategoryID === s.CategoryID);
-          let catName = cat ? cat.CategoryName : "-";
-          let theme = getScheduleTheme(catName, s.BillName);
-          let locDisplay = [s.CityName, s.WorkLocation].filter(Boolean).join(" • ");
+          let catName = cleanText(cat ? cat.CategoryName : "-");
+          let compName = cleanText(comp ? comp.CompanyName : "-");
+          let billName = cleanText(s.BillName);
+          let theme = getScheduleTheme(catName, billName);
+          let locDisplay = cleanText([s.CityName, s.WorkLocation].filter(Boolean).join(" • "));
           let isActive = s.IsActive !== false;
 
           return `
-            <tr data-id="${s.ScheduleID}" style="--row-accent:${theme.accent};">
+            <tr data-id="${s.ScheduleID}" style="--row-accent:${theme.accent};" onclick="RecurringComponent.openDetailDrawer('${s.ScheduleID}')">
               <td class="rec-table-accent-cell">
-                <div style="display:flex; align-items:flex-start; gap:0.65rem;">
-                  <span class="rec-table-icon" style="background:${theme.bgSoft}; border-color:${theme.border};">${theme.icon}</span>
-                  <div>
-                    <strong style="color:#f8fafc;">${DashboardComponent.escapeHtml(s.BillName)}</strong>
-                    <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap; margin-top:4px;">
-                      ${s.UniqueID ? `<span class="rec-uid-chip">${DashboardComponent.escapeHtml(s.UniqueID)}</span>` : ""}
-                      ${locDisplay ? `<span style="font-size:0.72rem; color:var(--slate-400);">📍 ${DashboardComponent.escapeHtml(locDisplay)}</span>` : ""}
-                    </div>
+                <div>
+                  <strong style="color:#E8ECF4;">${DashboardComponent.escapeHtml(billName)}</strong>
+                  <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap; margin-top:2px;">
+                    ${s.UniqueID ? `<span class="rec-uid-chip">${DashboardComponent.escapeHtml(s.UniqueID)}</span>` : ""}
+                    ${locDisplay ? `<span style="font-size:0.7rem; color:#94a3b8;">${DashboardComponent.escapeHtml(locDisplay)}</span>` : ""}
                   </div>
                 </div>
               </td>
               <td>
-                <div style="color:#e2e8f0;">${comp ? DashboardComponent.escapeHtml(comp.CompanyName) : "-"}</div>
-                ${s.AccountingLedger ? `<div style="font-size:0.72rem; color:var(--slate-400); margin-top:2px;" title="Ledger">📖 ${DashboardComponent.escapeHtml(s.AccountingLedger)}</div>` : ""}
+                <div style="color:#E8ECF4;">${DashboardComponent.escapeHtml(compName)}</div>
+                ${s.AccountingLedger ? `<div style="font-size:0.7rem; color:#94a3b8; margin-top:2px;">${DashboardComponent.escapeHtml(s.AccountingLedger)}</div>` : ""}
               </td>
-              <td><span class="badge" style="background:${theme.bgSoft}; color:${theme.accent2}; border:1px solid ${theme.border};">${DashboardComponent.escapeHtml(catName)}</span></td>
-              <td><span class="badge" style="${getFreqBadgeStyle(s.Frequency)}">${DashboardComponent.escapeHtml(s.Frequency)}</span></td>
+              <td><span class="badge badge-draft">${theme.icon} ${DashboardComponent.escapeHtml(catName)}</span></td>
+              <td><span class="badge badge-draft">${DashboardComponent.escapeHtml(s.Frequency)}</span></td>
               <td>${formatScheduleTiming(s)}</td>
-              <td><strong style="color:#34d399; font-size:0.95rem;">₹${(parseFloat(s.ExpectedAmount) || 0).toLocaleString("en-IN")}</strong></td>
+              <td style="text-align:right;"><strong class="tabular-nums" style="font-size:0.88rem;">${formatINR(s.ExpectedAmount)}</strong></td>
               <td><span class="badge badge-draft">${DashboardComponent.formatPeriod(s.LastGeneratedPeriod) || "None"}</span></td>
               <td>
                 <span class="rec-status-pill ${isActive ? "is-active" : "is-paused"}">
@@ -701,13 +809,13 @@ const RecurringComponent = (function () {
                   ${isActive ? "Active" : "Paused"}
                 </span>
               </td>
-              <td>
-                <div style="display: flex; gap: 0.4rem;">
-                  <button class="btn btn-sm rec-action-gen" style="padding:0.35rem 0.65rem;" title="Generate New Bill Cycle" onclick="RecurringComponent.generateCycle('${s.ScheduleID}')">
-                    ⚡ Generate Cycle
+              <td onclick="event.stopPropagation()">
+                <div style="display: flex; gap: 0.35rem;">
+                  <button class="btn btn-sm btn-primary" style="padding:0.28rem 0.55rem; font-size:0.72rem;" title="Generate New Bill Cycle" onclick="RecurringComponent.generateCycle('${s.ScheduleID}')">
+                    Generate
                   </button>
                   ${canManage ? `
-                    <button class="btn btn-sm rec-action-edit" style="padding:0.35rem 0.65rem;" title="Edit Schedule" onclick="RecurringComponent.openScheduleModal('${s.ScheduleID}')">
+                    <button class="btn btn-sm btn-secondary" style="padding:0.28rem 0.55rem; font-size:0.72rem;" title="Edit Schedule" onclick="RecurringComponent.openScheduleModal('${s.ScheduleID}')">
                       Edit
                     </button>
                   ` : ""}
@@ -843,13 +951,14 @@ const RecurringComponent = (function () {
       `;
     }
     if (rule === "SpecificDates") {
-      let gen = s.SpecificGenDate || "Exact";
-      let due = s.SpecificDueDate || "Exact";
+      let now = new Date();
+      let genRaw = s.SpecificGenDate || s.StartDate || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(s.GenerationDay || s.DueDay || 10).padStart(2, "0")}`;
+      let dueRaw = s.SpecificDueDate || s.EndDate || BillDeskAPI.calculateScheduleDueDate(s, `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
+      let genFmt = DashboardComponent.formatDate(genRaw);
+      let dueFmt = DashboardComponent.formatDate(dueRaw);
       return `
-        <div style="font-size:0.75rem;"><span style="font-weight:700;">${gen}</span></div>
-        <div style="color:var(--slate-400); font-size:0.7rem; margin:1px 0;">due by</div>
-        <div style="font-size:0.75rem; font-weight:700; color:#059669;">${due}</div>
-        <div style="margin-top:2px;"><span class="badge" style="font-size:0.62rem; padding:1px 5px; background:rgba(245,158,11,0.15); color:#f59e0b; border:1px solid rgba(245,158,11,0.3);">Single Cycle</span></div>
+        <div style="font-size:0.75rem;" class="tabular-nums"><span style="font-weight:700;">${genFmt}</span> <span style="color:#64748b;">→</span> <span style="font-weight:700; color:var(--accent);">${dueFmt}</span></div>
+        <div style="margin-top:2px;"><span class="badge" style="font-size:0.62rem; padding:1px 5px; background:rgba(124,140,255,0.14); color:var(--accent); border:1px solid rgba(124,140,255,0.3);">Single Cycle</span></div>
       `;
     }
     if (rule === "ImmediateSameDay") {
@@ -1980,8 +2089,74 @@ const RecurringComponent = (function () {
     updateDuePreview();
   }
 
+  function selectTimelineDay(day) {
+    selectedDayFilter = (selectedDayFilter === day) ? null : day;
+    currentPage = 1;
+    let container = document.getElementById("view-container");
+    if (container) {
+      document.querySelectorAll(".rec-tbar-col").forEach(btn => {
+        let d = parseInt(btn.getAttribute("data-day"), 10);
+        btn.classList.toggle("active", selectedDayFilter === d);
+      });
+    }
+    renderSchedulesContent();
+  }
+
+  function openDetailDrawer(scheduleId) {
+    let s = (cachedData?.recurringSchedules || []).find(x => x.ScheduleID === scheduleId);
+    if (!s) return;
+    let comp = (cachedData.companies || []).find(c => c.CompanyID === s.CompanyID);
+    let vend = (cachedData.vendors || []).find(v => v.VendorID === s.VendorID);
+    let cat = (cachedData.categories || []).find(c => c.CategoryID === s.CategoryID);
+    let host = document.getElementById("rec-drawer-host");
+    if (!host) return;
+    let canManage = BillDeskAuth.hasCapability("CanManageMasters");
+
+    host.innerHTML = `
+      <div class="rec-drawer-backdrop" onclick="if(event.target===this) RecurringComponent.closeDetailDrawer()">
+        <aside class="rec-detail-drawer" role="dialog" aria-label="Schedule Details">
+          <div class="rec-drawer-head">
+            <div>
+              <div style="font-size:0.7rem; font-weight:700; color:var(--accent); text-transform:uppercase; letter-spacing:0.06em;">Schedule Details</div>
+              <h3 style="margin:0.2rem 0 0; color:#E8ECF4; font-size:1.1rem;">${DashboardComponent.escapeHtml(cleanText(s.BillName))}</h3>
+            </div>
+            <button type="button" class="modal-close-btn" onclick="RecurringComponent.closeDetailDrawer()">&times;</button>
+          </div>
+          <div class="rec-drawer-body">
+            <div style="padding:0.9rem; border-radius:12px; background:#0E1424; border:1px solid rgba(232,236,244,0.08);">
+              <div style="font-size:0.7rem; color:#94a3b8; text-transform:uppercase;">Expected Amount</div>
+              <div class="tabular-nums" style="font-size:1.55rem; font-weight:800; color:#E8ECF4; margin-top:0.15rem;">${formatINR(s.ExpectedAmount)}</div>
+            </div>
+            <div class="rec-drawer-kv"><span>Schedule Code</span><strong>${DashboardComponent.escapeHtml(s.UniqueID || s.ScheduleID)}</strong></div>
+            <div class="rec-drawer-kv"><span>Company</span><strong>${DashboardComponent.escapeHtml(cleanText(comp ? comp.CompanyName : "-"))}</strong></div>
+            <div class="rec-drawer-kv"><span>Vendor</span><strong>${DashboardComponent.escapeHtml(cleanText(vend ? vend.VendorName : "-"))}</strong></div>
+            <div class="rec-drawer-kv"><span>Category</span><strong>${DashboardComponent.escapeHtml(cleanText(cat ? cat.CategoryName : "-"))}</strong></div>
+            <div class="rec-drawer-kv"><span>Frequency</span><strong>${DashboardComponent.escapeHtml(s.Frequency || "Monthly")}</strong></div>
+            <div class="rec-drawer-kv"><span>Schedule Timing</span><div>${formatScheduleTiming(s)}</div></div>
+            <div class="rec-drawer-kv"><span>Last Period</span><strong>${DashboardComponent.formatPeriod(s.LastGeneratedPeriod) || "None"}</strong></div>
+            <div class="rec-drawer-kv"><span>City &amp; Location</span><strong>${DashboardComponent.escapeHtml(cleanText([s.CityName, s.WorkLocation].filter(Boolean).join(" • ") || "-"))}</strong></div>
+            <div class="rec-drawer-kv"><span>Accounting Ledger</span><strong>${DashboardComponent.escapeHtml(s.AccountingLedger || "-")}</strong></div>
+            <div class="rec-drawer-kv"><span>Status</span><strong>${s.IsActive !== false ? "Active" : "Paused"}</strong></div>
+          </div>
+          <div class="rec-drawer-foot">
+            <button type="button" class="btn btn-primary" style="flex:1;" onclick="RecurringComponent.closeDetailDrawer(); RecurringComponent.generateCycle('${s.ScheduleID}')">Generate Cycle</button>
+            ${canManage ? `<button type="button" class="btn btn-secondary" style="flex:1;" onclick="RecurringComponent.closeDetailDrawer(); RecurringComponent.openScheduleModal('${s.ScheduleID}')">Edit Schedule</button>` : ""}
+          </div>
+        </aside>
+      </div>
+    `;
+  }
+
+  function closeDetailDrawer() {
+    let host = document.getElementById("rec-drawer-host");
+    if (host) host.innerHTML = "";
+  }
+
   return {
     render: render,
+    selectTimelineDay: selectTimelineDay,
+    openDetailDrawer: openDetailDrawer,
+    closeDetailDrawer: closeDetailDrawer,
     autoGenerateDue: autoGenerateDue,
     filterTable: filterTable,
     clearSearch: clearSearch,
