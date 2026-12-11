@@ -499,7 +499,11 @@ const BillDeskAPI = (function () {
     submitForApproval: async function (billCycleId, actorEmail) {
       if (backendMode === "live") {
         try {
-          return await callAppsScript("submitForApproval", { billCycleId: billCycleId, actorEmail: actorEmail });
+          let res = await callAppsScript("submitForApproval", { billCycleId: billCycleId, actorEmail: actorEmail });
+          if (res && res.success && typeof BillDeskDataStore !== "undefined") {
+            await BillDeskDataStore.syncFromCloud(true);
+          }
+          return res;
         } catch (e) {
           console.warn("Live submitForApproval failed, updating locally:", e.message);
         }
@@ -516,6 +520,25 @@ const BillDeskAPI = (function () {
         return { success: false, error: "Invoice file upload is required before submitting." };
       }
 
+      let amount = parseFloat(cycle.ActualAmount) || parseFloat(cycle.ExpectedAmount) || 0;
+      let compName = String(cycle.CompanyName || "").trim().toLowerCase();
+      let catName = String(cycle.CategoryName || "").trim().toLowerCase();
+      let matched = (db.approvalRoutes || [])
+        .filter(rt => rt.IsActive !== false)
+        .filter(rt => {
+          let rc = String(rt.CompanyCriteria || "").trim().toLowerCase();
+          if (rc && rc !== "all" && rc !== "*" && rc !== compName) return false;
+          let rcat = String(rt.CategoryCriteria || "").trim().toLowerCase();
+          if (rcat && rcat !== "all" && rcat !== "*" && rcat !== catName) return false;
+          let minA = parseFloat(rt.AmountMin) || 0;
+          let maxA = parseFloat(rt.AmountMax) || 0;
+          if (amount < minA) return false;
+          if (maxA > 0 && amount > maxA) return false;
+          return true;
+        })
+        .sort((a, b) => (parseInt(a.Priority, 10) || 999) - (parseInt(b.Priority, 10) || 999));
+
+      let selectedRoute = matched[0] || null;
       cycle.Status = "PendingApproval";
       cycle.UpdatedAt = new Date().toISOString();
 
@@ -524,30 +547,34 @@ const BillDeskAPI = (function () {
         ApprovalTaskID: taskId,
         BillCycleID: billCycleId,
         BillRevision: 1,
-        RouteID: "route-1",
+        RouteID: selectedRoute ? selectedRoute.RouteID : "DEFAULT",
         Step: 1,
-        ApproverUserID: "approver1@gretex.com",
+        ApproverUserID: (selectedRoute && selectedRoute.Step1ApproverID) ? selectedRoute.Step1ApproverID : "Approver",
         Decision: "Pending",
         Comment: "",
         CreatedAt: new Date().toISOString()
       });
 
       saveLocalDB(db);
-      recordLocalAudit(actorEmail, "SUBMIT_APPROVAL", "BillCycle", billCycleId, null, { Status: "PendingApproval" }, "Submitted to approver");
-      return { success: true, taskId: taskId, status: "PendingApproval" };
+      recordLocalAudit(actorEmail, "SUBMIT_APPROVAL", "BillCycle", billCycleId, null, { Status: "PendingApproval", Step: 1 }, "Submitted to Step 1 approver");
+      return { success: true, taskId: taskId, status: "PendingApproval", step: 1 };
     },
 
     // Approver Decision
     processApproval: async function (approvalTaskId, billCycleId, decision, comment, actorEmail) {
       if (backendMode === "live") {
         try {
-          return await callAppsScript("processApproval", {
+          let res = await callAppsScript("processApproval", {
             approvalTaskId: approvalTaskId,
             billCycleId: billCycleId,
             decision: decision,
             comment: comment,
             actorEmail: actorEmail
           });
+          if (res && res.success && typeof BillDeskDataStore !== "undefined") {
+            await BillDeskDataStore.syncFromCloud(true);
+          }
+          return res;
         } catch (e) {
           console.warn("Live processApproval failed, updating locally:", e.message);
         }
@@ -561,15 +588,47 @@ const BillDeskAPI = (function () {
         task.DecisionAt = new Date().toISOString();
       }
 
+      let nextStep = null;
+      let nextApprover = "";
+      let newStatus = decision === "Approved" ? "Approved" : (decision === "Returned" ? "Returned" : "Rejected");
+
+      if (decision === "Approved" && task && task.RouteID && task.RouteID !== "DEFAULT") {
+        let route = (db.approvalRoutes || []).find(r => r.RouteID === task.RouteID);
+        let curStep = parseInt(task.Step, 10) || 1;
+        if (route) {
+          if (curStep === 1 && route.Step2ApproverID && String(route.Step2ApproverID).trim() !== "") {
+            nextStep = 2;
+            nextApprover = String(route.Step2ApproverID).trim();
+          } else if (curStep === 2 && route.Step3ApproverID && String(route.Step3ApproverID).trim() !== "") {
+            nextStep = 3;
+            nextApprover = String(route.Step3ApproverID).trim();
+          }
+        }
+        if (nextStep && nextApprover) {
+          db.approvalTasks.push({
+            ApprovalTaskID: "task-" + Date.now(),
+            BillCycleID: billCycleId,
+            BillRevision: task.BillRevision || 1,
+            RouteID: task.RouteID,
+            Step: nextStep,
+            ApproverUserID: nextApprover,
+            Decision: "Pending",
+            Comment: "",
+            CreatedAt: new Date().toISOString()
+          });
+          newStatus = "PendingApproval";
+        }
+      }
+
       let cycle = db.billCycles.find(c => c.BillCycleID === billCycleId);
       if (cycle) {
-        cycle.Status = decision === "Approved" ? "Approved" : (decision === "Returned" ? "Returned" : "Rejected");
+        cycle.Status = newStatus;
         cycle.UpdatedAt = new Date().toISOString();
       }
 
       saveLocalDB(db);
-      recordLocalAudit(actorEmail, "APPROVAL_" + decision.toUpperCase(), "BillCycle", billCycleId, null, { decision: decision, comment: comment }, comment);
-      return { success: true, status: cycle ? cycle.Status : decision };
+      recordLocalAudit(actorEmail, "APPROVAL_" + decision.toUpperCase(), "BillCycle", billCycleId, null, { decision: decision, comment: comment, nextStep: nextStep }, comment);
+      return { success: true, status: newStatus, nextStep: nextStep, nextApprover: nextApprover };
     },
 
     // Payment Initiation
@@ -698,7 +757,7 @@ const BillDeskAPI = (function () {
         let res = await callAppsScript("saveMaster", { type: type, data: data, actorEmail: actorEmail });
         if (res && res.success && res.item && typeof BillDeskDataStore !== "undefined") {
           let entityKey = type.charAt(0).toLowerCase() + type.slice(1);
-          let idCol = type === "Companies" ? "CompanyID" : (type === "Vendors" ? "VendorID" : (type === "Categories" ? "CategoryID" : (type === "RecurringSchedules" ? "ScheduleID" : "BankAccountID")));
+          let idCol = type === "Companies" ? "CompanyID" : (type === "Vendors" ? "VendorID" : (type === "Categories" ? "CategoryID" : (type === "RecurringSchedules" ? "ScheduleID" : (type === "ApprovalRoutes" ? "RouteID" : "BankAccountID"))));
           BillDeskDataStore.upsertItem(entityKey, idCol, res.item);
         }
         return res;
@@ -708,7 +767,7 @@ const BillDeskAPI = (function () {
       let key = type.charAt(0).toLowerCase() + type.slice(1);
       if (!db[key]) db[key] = [];
       let list = db[key];
-      let idCol = type === "Companies" ? "CompanyID" : (type === "Vendors" ? "VendorID" : (type === "Categories" ? "CategoryID" : (type === "RecurringSchedules" ? "ScheduleID" : "BankAccountID")));
+      let idCol = type === "Companies" ? "CompanyID" : (type === "Vendors" ? "VendorID" : (type === "Categories" ? "CategoryID" : (type === "RecurringSchedules" ? "ScheduleID" : (type === "ApprovalRoutes" ? "RouteID" : "BankAccountID"))));
 
       if (data[idCol]) {
         let idx = list.findIndex(item => item[idCol] === data[idCol]);
