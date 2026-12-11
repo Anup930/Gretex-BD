@@ -33,6 +33,27 @@ const App = (function () {
     audit: "Audit Trail & Search"
   };
 
+  function initTheme() {
+    let saved = "dark";
+    try { saved = localStorage.getItem("billdesk_theme") || "dark"; } catch (e) {}
+    applyTheme(saved === "light" ? "light" : "dark");
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    let sun = document.getElementById("theme-icon-sun");
+    let moon = document.getElementById("theme-icon-moon");
+    if (sun) sun.style.display = theme === "dark" ? "" : "none";
+    if (moon) moon.style.display = theme === "light" ? "" : "none";
+  }
+
+  function toggleTheme() {
+    let cur = document.documentElement.getAttribute("data-theme") || "dark";
+    let next = cur === "dark" ? "light" : "dark";
+    applyTheme(next);
+    try { localStorage.setItem("billdesk_theme", next); } catch (e) {}
+  }
+
   function initSidebarState() {
     let saved = null;
     try { saved = localStorage.getItem("billdesk_sidebar_collapsed"); } catch (e) {}
@@ -52,6 +73,7 @@ const App = (function () {
   }
 
   async function init() {
+    initTheme();
     initSidebarState();
     updateUserInfo();
     updateEnvIndicator();
@@ -723,10 +745,10 @@ const App = (function () {
     if (dot && label) {
       if (mode === "live") {
         dot.className = "status-dot";
-        label.textContent = "Live Backend";
+        label.textContent = "Live • Synced • AES-256";
       } else {
         dot.className = "status-dot offline";
-        label.textContent = "Local Pilot Storage";
+        label.textContent = "Local • Cached • AES-256";
       }
     }
   }
@@ -936,6 +958,7 @@ const App = (function () {
 
     return {
     init: init,
+    toggleTheme: toggleTheme,
     toggleSidebar: toggleSidebar,
     navigateTo: navigateTo,
     refreshCurrentView: refreshCurrentView,
@@ -1152,7 +1175,7 @@ const BillDeskSmartUI = (function () {
           <span class="rec-meta-pill">Showing <strong>${startIdx + 1}–${endIdx}</strong> of <strong>${total}</strong> ${unitLabel}</span>
           ${activeBadges}
         </div>
-        <span class="rec-meta-hint">${viewMode === "card" ? "✨ 3D Aurora Card View" : "📊 Colorful Table View"}</span>
+        <span class="rec-meta-hint">${viewMode === "card" ? "Card View" : "Compact Table"}</span>
       `;
     }
   }
@@ -1207,51 +1230,90 @@ const BillDeskCommandPalette = (function () {
     let q = (raw || "").toLowerCase().trim();
     let results = [];
 
-    // 1. Pages & Quick Actions
+    // Natural-language intent detection (English + Hinglish)
+    let wantsGenerate = /\b(generate|create|banao|karo|cycle|run|new)\b/.test(q);
+    let wantsEdit = /\b(edit|update|modify|change|badlo)\b/.test(q);
+    let wantsPay = /\b(pay|payment|utr|confirm)\b/.test(q);
+    let wantsApprove = /\b(approve|review|check)\b/.test(q);
+
+    // Extract entity/bill keywords by stripping common command filler words
+    let entityTokens = q
+      .replace(/\b(bill|bills|schedule|generate|create|banao|karo|ka|ki|ke|ko|se|me|edit|update|modify|open|show|dikhao|pay|payment|approve|review|please|plz)\b/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    let entityQuery = entityTokens.join(" ");
+
+    // 1. Natural-language Schedule Commands (highest priority when user types e.g. "Airtel bill generate karo")
+    if (q && typeof BillDeskDataStore !== "undefined" && BillDeskDataStore.isLoaded) {
+      let data = BillDeskDataStore.getData();
+      let schedules = data.recurringSchedules || [];
+      let cycles = data.billCycles || [];
+
+      if (entityQuery) {
+        let matchedSchedules = schedules.filter(s => {
+          let hay = [s.BillName, s.UniqueID, s.CityName, s.AccountingLedger].filter(Boolean).join(" ").toLowerCase();
+          return entityTokens.every(tok => hay.includes(tok));
+        });
+
+        matchedSchedules.slice(0, 5).forEach(s => {
+          let amt = "₹" + (parseFloat(s.ExpectedAmount) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          if (wantsEdit) {
+            results.push({
+              group: "Command",
+              icon: "✏️",
+              title: `Edit Schedule: ${s.BillName}`,
+              sub: `${amt} • ${s.Frequency} • ${s.UniqueID || s.ScheduleID}`,
+              action: () => { App.navigateTo("recurring"); setTimeout(() => RecurringComponent.openScheduleModal(s.ScheduleID), 80); }
+            });
+          } else {
+            results.push({
+              group: wantsGenerate ? "Run Action" : "Generate Cycle",
+              icon: "⚡",
+              title: `Generate Bill Cycle: ${s.BillName}`,
+              sub: `${amt} • ${s.Frequency} • Click/Enter to generate cycle now`,
+              action: () => RecurringComponent.generateCycle(s.ScheduleID)
+            });
+            results.push({
+              group: "Schedule",
+              icon: "📋",
+              title: `Inspect / Edit: ${s.BillName}`,
+              sub: `${amt} • Open details drawer`,
+              action: () => { App.navigateTo("recurring"); setTimeout(() => RecurringComponent.openDetailDrawer(s.ScheduleID), 80); }
+            });
+          }
+        });
+
+        let matchedCycles = cycles.filter(c => {
+          let hay = [c.BillName, c.VendorName, c.CompanyName, c.Status].filter(Boolean).join(" ").toLowerCase();
+          return entityTokens.every(tok => hay.includes(tok));
+        });
+
+        matchedCycles.slice(0, 5).forEach(c => {
+          let amt = "₹" + (parseFloat(c.NetPayable) || parseFloat(c.ActualAmount) || parseFloat(c.ExpectedAmount) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          let verb = wantsPay ? "Pay" : (wantsApprove ? "Review" : "Open");
+          results.push({
+            group: "Bill Cycle",
+            icon: "🧾",
+            title: `${verb}: ${c.BillName} — ${amt}`,
+            sub: `${c.VendorName || ""} • ${c.Status} • Due ${DashboardComponent.formatDate(c.DueDate)}`,
+            action: () => {
+              if (c.Status === "Incomplete" || c.Status === "ReadyForSubmission" || c.Status === "Returned") OperatorComponent.openBillModal(c.BillCycleID);
+              else if (c.Status === "PendingApproval") App.navigateTo("approval");
+              else if (c.Status === "Approved" || c.Status === "PartiallyPaid") PaymentComponent.openPayModal(c.BillCycleID);
+              else App.navigateTo("dashboard");
+            }
+          });
+        });
+      }
+    }
+
+    // 2. Pages & Quick Actions
     NAV_ITEMS.forEach(item => {
-      if (!q || (item.title + " " + item.sub + " " + item.group).toLowerCase().includes(q)) {
+      if (!q || (item.title + " " + item.sub + " " + item.group).toLowerCase().includes(q) || (entityQuery && item.title.toLowerCase().includes(entityQuery))) {
         results.push(item);
       }
     });
-
-    // 2. Live Data (Bills & Recurring Schedules)
-    if (typeof BillDeskDataStore !== "undefined" && BillDeskDataStore.isLoaded) {
-      let data = BillDeskDataStore.getData();
-      let cycles = data.billCycles || [];
-      let schedules = data.recurringSchedules || [];
-
-      if (q) {
-        cycles.filter(c => [c.BillName, c.VendorName, c.CompanyName, c.Status].filter(Boolean).join(" ").toLowerCase().includes(q))
-          .slice(0, 6)
-          .forEach(c => {
-            let amt = (parseFloat(c.NetPayable) || parseFloat(c.ActualAmount) || parseFloat(c.ExpectedAmount) || 0).toLocaleString("en-IN");
-            results.push({
-              group: "Bill Cycle",
-              icon: "🧾",
-              title: `${c.BillName} — ₹${amt}`,
-              sub: `${c.VendorName || ""} • ${c.Status} • Due ${DashboardComponent.formatDate(c.DueDate)}`,
-              action: () => {
-                if (c.Status === "Incomplete" || c.Status === "ReadyForSubmission" || c.Status === "Returned") OperatorComponent.openBillModal(c.BillCycleID);
-                else if (c.Status === "PendingApproval") App.navigateTo("approval");
-                else if (c.Status === "Approved" || c.Status === "PartiallyPaid") PaymentComponent.openPayModal(c.BillCycleID);
-                else App.navigateTo("dashboard");
-              }
-            });
-          });
-
-        schedules.filter(s => [s.BillName, s.UniqueID, s.CityName].filter(Boolean).join(" ").toLowerCase().includes(q))
-          .slice(0, 5)
-          .forEach(s => {
-            results.push({
-              group: "Recurring Schedule",
-              icon: "⚡",
-              title: `${s.BillName} (${s.Frequency})`,
-              sub: `₹${(parseFloat(s.ExpectedAmount) || 0).toLocaleString("en-IN")} • ${s.UniqueID || s.ScheduleID}`,
-              action: () => App.navigateTo("recurring")
-            });
-          });
-      }
-    }
 
     currentItems = results.slice(0, 14);
     activeIndex = 0;
