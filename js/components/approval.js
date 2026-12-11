@@ -587,6 +587,10 @@ const ApprovalComponent = (function () {
     historyRange = "3m";
 
     let attachment = (cachedData?.attachments || []).find(a => a.BillCycleID === cycleId);
+    let activeTask = (cachedData?.approvalTasks || []).find(t => t.ApprovalTaskID === taskId) ||
+      (cachedData?.approvalTasks || []).find(t => t.BillCycleID === cycleId && t.Decision === "Pending");
+    let stepNum = activeTask ? (activeTask.Step || 1) : 1;
+    let assignedTo = activeTask ? (activeTask.ApproverUserID || "Approver") : "Approver";
 
     let actualAmt = parseFloat(cycle.ActualAmount) || 0;
     let expectedAmt = parseFloat(cycle.ExpectedAmount) || 0;
@@ -599,8 +603,11 @@ const ApprovalComponent = (function () {
         <div class="modal-dialog modal-lg">
           <div class="modal-header">
             <div>
-              <div class="modal-title">Approval Review: ${DashboardComponent.escapeHtml(cycle.BillName)}</div>
-              <div style="font-size:0.8rem; color:var(--slate-500);">${cycle.VendorName} • Period: ${DashboardComponent.formatPeriod(cycle.PeriodKey)} • Due: ${DashboardComponent.formatDate(cycle.DueDate)}</div>
+              <div class="modal-title" style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                <span>Approval Review: ${DashboardComponent.escapeHtml(cycle.BillName)}</span>
+                <span class="badge badge-approved">Step ${stepNum} • ${DashboardComponent.escapeHtml(assignedTo)}</span>
+              </div>
+              <div style="font-size:0.8rem; color:var(--bd-text-muted);">${cycle.VendorName} • Period: ${DashboardComponent.formatPeriod(cycle.PeriodKey)} • Due: ${DashboardComponent.formatDate(cycle.DueDate)}</div>
             </div>
             <button class="modal-close-btn" onclick="App.closeModal('approval-modal')">&times;</button>
           </div>
@@ -725,7 +732,11 @@ const ApprovalComponent = (function () {
     );
 
     if (res && res.success) {
-      App.showToast(`Bill marked as ${decision}!`, "success");
+      if (res.nextStep && res.nextApprover) {
+        App.showToast(`Step approved — forwarded to Step ${res.nextStep} (${res.nextApprover})`, "success");
+      } else {
+        App.showToast(`Bill marked as ${decision}!`, "success");
+      }
       App.closeModal("approval-modal");
       App.refreshCurrentView();
     } else {

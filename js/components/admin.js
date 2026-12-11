@@ -27,7 +27,8 @@ const AdminComponent = (function () {
         <button class="btn ${activeTab === 'vendors' ? 'btn-primary' : 'btn-secondary'}" onclick="AdminComponent.switchTab('vendors')">Vendors & Payees</button>
         <button class="btn ${activeTab === 'categories' ? 'btn-primary' : 'btn-secondary'}" onclick="AdminComponent.switchTab('categories')">Expense Categories</button>
         <button class="btn ${activeTab === 'banks' ? 'btn-primary' : 'btn-secondary'}" onclick="AdminComponent.switchTab('banks')">Bank Accounts</button>
-        <button class="btn ${activeTab === 'locations' ? 'btn-primary' : 'btn-secondary'}" onclick="AdminComponent.switchTab('locations')">📍 Cities & Work Locations</button>
+        <button class="btn ${activeTab === 'locations' ? 'btn-primary' : 'btn-secondary'}" onclick="AdminComponent.switchTab('locations')">Cities &amp; Work Locations</button>
+        <button class="btn ${activeTab === 'routes' ? 'btn-primary' : 'btn-secondary'}" onclick="AdminComponent.switchTab('routes')">Approval Routes</button>
       </div>
 
       <div id="admin-tab-content">
@@ -52,7 +53,73 @@ const AdminComponent = (function () {
     if (activeTab === "categories") return renderCategoriesTab();
     if (activeTab === "banks") return renderBanksTab();
     if (activeTab === "locations") return renderLocationsTab();
+    if (activeTab === "routes") return renderApprovalRoutesTab();
     return renderUsersTab();
+  }
+
+  function renderApprovalRoutesTab() {
+    let routes = cachedData.approvalRoutes || [];
+    let users = cachedData.users || [];
+    function getUserLabel(idOrEmail) {
+      if (!idOrEmail) return "—";
+      let u = users.find(x => x.Email === idOrEmail || x.UserID === idOrEmail);
+      return u ? `${u.DisplayName || u.Email} (${u.Email})` : idOrEmail;
+    }
+
+    return `
+      <div class="table-card">
+        <div class="table-toolbar" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+          <div>
+            <div style="font-weight:700;">Multi-Step Approval Routes (Step 1 → Step 2 → Step 3)</div>
+            <div style="font-size:0.76rem; color:var(--bd-text-muted); margin-top:2px;">Configure automated approver routing by Company, Category, and Bill Amount range.</div>
+          </div>
+          <button class="btn btn-primary" onclick="AdminComponent.openRouteModal()">+ Create Approval Route</button>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Priority</th>
+                <th>Route Name</th>
+                <th>Company Criteria</th>
+                <th>Category Criteria</th>
+                <th>Amount Range</th>
+                <th>Approval Chain (Steps)</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${routes.length === 0 ? `<tr><td colspan="8" style="text-align:center; padding:2rem; color:var(--bd-text-muted);">No approval routes configured yet. Click "+ Create Approval Route" to set up your multi-step workflow.</td></tr>` : ""}
+              ${routes.slice().sort((a, b) => (parseInt(a.Priority, 10) || 999) - (parseInt(b.Priority, 10) || 999)).map(r => {
+                let minA = parseFloat(r.AmountMin) || 0;
+                let maxA = parseFloat(r.AmountMax) || 0;
+                let rangeStr = maxA > 0 ? `₹${minA.toLocaleString("en-IN")} – ₹${maxA.toLocaleString("en-IN")}` : `₹${minA.toLocaleString("en-IN")}+`;
+                let isActive = r.IsActive !== false && String(r.IsActive).toLowerCase() !== "false";
+                return `
+                  <tr>
+                    <td><span class="badge badge-draft">#${r.Priority || 1}</span></td>
+                    <td><strong>${DashboardComponent.escapeHtml(r.RouteName || "Default Route")}</strong></td>
+                    <td>${DashboardComponent.escapeHtml(r.CompanyCriteria || "All Companies")}</td>
+                    <td>${DashboardComponent.escapeHtml(r.CategoryCriteria || "All Categories")}</td>
+                    <td class="tabular-nums">${rangeStr}</td>
+                    <td style="font-size:0.76rem;">
+                      <div><strong>Step 1:</strong> ${DashboardComponent.escapeHtml(getUserLabel(r.Step1ApproverID))}</div>
+                      ${r.Step2ApproverID ? `<div><strong>Step 2:</strong> ${DashboardComponent.escapeHtml(getUserLabel(r.Step2ApproverID))}</div>` : ""}
+                      ${r.Step3ApproverID ? `<div><strong>Step 3:</strong> ${DashboardComponent.escapeHtml(getUserLabel(r.Step3ApproverID))}</div>` : ""}
+                    </td>
+                    <td>${isActive ? `<span class="badge badge-paid">Active</span>` : `<span class="badge badge-draft">Paused</span>`}</td>
+                    <td>
+                      <button class="btn btn-sm btn-secondary" onclick="AdminComponent.openRouteModal('${r.RouteID}')">Edit</button>
+                    </td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
   }
 
   // Users & Roles
@@ -1873,9 +1940,129 @@ const AdminComponent = (function () {
     }
   }
 
+  function openRouteModal(routeId = null) {
+    let route = routeId ? (cachedData.approvalRoutes || []).find(r => r.RouteID === routeId) : null;
+    let companies = cachedData.companies || [];
+    let categories = cachedData.categories || [];
+    let users = (cachedData.users || []).filter(u => u.IsActive !== false && String(u.IsActive).toLowerCase() !== "false");
+
+    let userOptions = (selectedVal) => {
+      return `<option value="">-- None --</option>` + users.map(u => {
+        let val = u.Email || u.UserID;
+        let sel = (selectedVal && (selectedVal === u.Email || selectedVal === u.UserID)) ? "selected" : "";
+        return `<option value="${DashboardComponent.escapeHtml(val)}" ${sel}>${DashboardComponent.escapeHtml(u.DisplayName || u.Email)} (${DashboardComponent.escapeHtml(u.Email)})</option>`;
+      }).join("");
+    };
+
+    let modalHtml = `
+      <div class="modal-backdrop active" id="route-modal">
+        <div class="modal-dialog modal-lg" style="max-width:640px;">
+          <div class="modal-header">
+            <div class="modal-title">${route ? "Edit Approval Route" : "Create Multi-Step Approval Route"}</div>
+            <button class="modal-close-btn" onclick="App.closeModal('route-modal')">&times;</button>
+          </div>
+          <form onsubmit="AdminComponent.submitRoute(event, '${routeId || ""}')">
+            <div class="modal-body" style="padding:1.25rem; display:flex; flex-direction:column; gap:0.9rem;">
+              <div style="display:grid; grid-template-columns:2fr 1fr; gap:0.75rem;">
+                <div class="form-group">
+                  <label class="form-label">Route Name *</label>
+                  <input type="text" id="rt-name" class="form-control" required value="${route ? DashboardComponent.escapeHtml(route.RouteName || "") : ""}" placeholder="e.g. High Value Bills (>50k)">
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Priority (1 = Highest) *</label>
+                  <input type="number" id="rt-priority" class="form-control" required min="1" value="${route ? (route.Priority || 1) : 1}">
+                </div>
+              </div>
+
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
+                <div class="form-group">
+                  <label class="form-label">Company Criteria</label>
+                  <select id="rt-company" class="form-select">
+                    <option value="All" ${!route || !route.CompanyCriteria || route.CompanyCriteria === "All" ? "selected" : ""}>All Companies</option>
+                    ${companies.map(c => `<option value="${DashboardComponent.escapeHtml(c.CompanyName)}" ${route && route.CompanyCriteria === c.CompanyName ? "selected" : ""}>${DashboardComponent.escapeHtml(c.CompanyName)}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Category Criteria</label>
+                  <select id="rt-category" class="form-select">
+                    <option value="All" ${!route || !route.CategoryCriteria || route.CategoryCriteria === "All" ? "selected" : ""}>All Categories</option>
+                    ${categories.map(c => `<option value="${DashboardComponent.escapeHtml(c.CategoryName)}" ${route && route.CategoryCriteria === c.CategoryName ? "selected" : ""}>${DashboardComponent.escapeHtml(c.CategoryName)}</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
+                <div class="form-group">
+                  <label class="form-label">Min Amount (₹)</label>
+                  <input type="number" id="rt-min" class="form-control" min="0" value="${route ? (route.AmountMin || 0) : 0}">
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Max Amount (₹, 0 = Unlimited)</label>
+                  <input type="number" id="rt-max" class="form-control" min="0" value="${route ? (route.AmountMax || 0) : 0}">
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label">Step 1 Approver (First Reviewer) *</label>
+                <select id="rt-step1" class="form-select" required>${userOptions(route ? route.Step1ApproverID : "")}</select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Step 2 Approver (Optional — Escalates after Step 1)</label>
+                <select id="rt-step2" class="form-select">${userOptions(route ? route.Step2ApproverID : "")}</select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Step 3 Approver (Optional — Final Sign-off)</label>
+                <select id="rt-step3" class="form-select">${userOptions(route ? route.Step3ApproverID : "")}</select>
+              </div>
+
+              <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.82rem; cursor:pointer;">
+                <input type="checkbox" id="rt-active" ${!route || (route.IsActive !== false && String(route.IsActive).toLowerCase() !== "false") ? "checked" : ""}>
+                <span>Route is Active</span>
+              </label>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-secondary" onclick="App.closeModal('route-modal')">Cancel</button>
+              <button type="submit" class="btn btn-primary">Save Approval Route</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+    document.getElementById("modal-container").innerHTML = modalHtml;
+  }
+
+  async function submitRoute(e, routeId) {
+    e.preventDefault();
+    let payload = {
+      RouteID: routeId || "",
+      RouteName: document.getElementById("rt-name")?.value.trim(),
+      Method: "Sequential",
+      Priority: parseInt(document.getElementById("rt-priority")?.value, 10) || 1,
+      CompanyCriteria: document.getElementById("rt-company")?.value || "All",
+      CategoryCriteria: document.getElementById("rt-category")?.value || "All",
+      AmountMin: parseFloat(document.getElementById("rt-min")?.value) || 0,
+      AmountMax: parseFloat(document.getElementById("rt-max")?.value) || 0,
+      Step1ApproverID: document.getElementById("rt-step1")?.value || "",
+      Step2ApproverID: document.getElementById("rt-step2")?.value || "",
+      Step3ApproverID: document.getElementById("rt-step3")?.value || "",
+      IsActive: Boolean(document.getElementById("rt-active")?.checked)
+    };
+
+    let res = await BillDeskAPI.saveMaster("ApprovalRoutes", payload, BillDeskAuth.getCurrentUser()?.email);
+    if (res && res.success) {
+      App.showToast("Approval route saved successfully!", "success");
+      App.closeModal("route-modal");
+      App.refreshCurrentView();
+    } else {
+      App.showToast((res && res.error) || "Failed to save approval route", "error");
+    }
+  }
+
   return {
     render: render,
     switchTab: switchTab,
+    openRouteModal: openRouteModal,
+    submitRoute: submitRoute,
     saveSettings: saveSettings,
     testConnection: testConnection,
     setupSheetUsers: setupSheetUsers,
