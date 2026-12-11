@@ -1,0 +1,505 @@
+/* ============================================================================
+   BillDesk Calm Accounting Theme System (Dark & Light)
+   Designed for extended financial & accounting sessions:
+   - 90% calm neutral surfaces; color reserved strictly for status & focus
+   - Zero category rainbow colors (icon + label only)
+   ============================================================================ */
+
+:root,
+[data-theme="dark"] {
+  --bd-bg:         #121722;
+  --bd-bg-elev:    #161C2A;
+  --bd-card:       #1A2130;
+  --bd-card-hover: #1F283A;
+  --bd-text:       #E3E7EF;
+  --bd-text-muted: #93A0B8;
+  --bd-border:     rgba(227, 231, 239, 0.10);
+  --bd-border-str: rgba(227, 231, 239, 0.18);
+
+  --bd-accent:     #8EA2F0;
+  --bd-accent-fg:  #121722;
+  --bd-paid:       #6FCF9B;
+  --bd-due-soon:   #E8B866;
+  --bd-overdue:    #F08A8A;
+  --bd-scheduled:  #6EC1D6;
+
+  --bd-pill-bg:    rgba(227, 231, 239, 0.06);
+  --bd-input-bg:   #121722;
+  --bd-shadow:     0 1px 3px rgba(0, 0, 0, 0.25);
+
+  /* Map legacy variables cleanly */
+  --bg-canvas: var(--bd-bg);
+  --panel-bg:  var(--bd-card);
+  --text-main: var(--bd-text);
+  --accent:    var(--bd-accent);
+  --due-soon:  var(--bd-due-soon);
+  --overdue:   var(--bd-overdue);
+}
+
+[data-theme="light"] {
+  --bd-bg:         #F4F6FA;
+  --bd-bg-elev:    #EBEEF5;
+  --bd-card:       #FCFDFE;
+  --bd-card-hover: #F1F4FA;
+  --bd-text:       #222A3A;
+  --bd-text-muted: #5A657A;
+  --bd-border:     rgba(34, 42, 58, 0.10);
+  --bd-border-str: rgba(34, 42, 58, 0.20);
+
+  --bd-accent:     #4459B8;
+  --bd-accent-fg:  #FCFDFE;
+  --bd-paid:       #1C6E45;
+  --bd-due-soon:   #80530A;
+  --bd-overdue:    #AD3535;
+  --bd-scheduled:  #196377;
+
+  --bd-pill-bg:    rgba(34, 42, 58, 0.05);
+  --bd-input-bg:   #FFFFFF;
+  --bd-shadow:     0 1px 3px rgba(34, 42, 58, 0.08);
+
+  --bg-canvas: var(--bd-bg);
+  --panel-bg:  var(--bd-card);
+  --text-main: var(--bd-text);
+  --accent:    var(--bd-accent);
+  --due-soon:  var(--bd-due-soon);
+  --overdue:   var(--bd-overdue);
+}
+
+/* ============================================================================
+   CALM SURFACES & TYPOGRAPHY
+   ============================================================================ */
+body {
+  background: var(--bd-bg) !important;
+  color: var(--bd-text) !important;
+  font-family: "Manrope", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.app-header,
+.app-sidebar,
+.sidebar-footer {
+  background: var(--bd-bg-elev) !important;
+  border-color: var(--bd-border) !important;
+  color: var(--bd-text) !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+.hdr-page-title,
+.view-title-group h1,
+.rec-timeline-total,
+.rec-detail-drawer h3,
+.rec-drawer-kv strong,
+.dash-pipeline-title,
+.modal-title,
+.panel-card h4,
+.rec-empty-state h3,
+.rec-page-info strong,
+.cal-day-amt {
+  color: var(--bd-text) !important;
+}
+
+.view-title-group p,
+.rec-timeline-title,
+.rec-timeline-sub,
+.rec-detail-k,
+.rec-drawer-kv span,
+.rec-tbar-day,
+.rec-pagesize-label,
+.rec-amount-label,
+.rec-period-chip,
+.rec-loc-chip,
+.rec-meta-hint,
+.rec-page-info,
+.rec-chips-label,
+.rec-empty-state,
+.cal-weekdays,
+.cal-day-count,
+.form-label {
+  color: var(--bd-text-muted) !important;
+}
+
+.hdr-cmd-center {
+  white-space: nowrap;
+}
+
+.hdr-cmd-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ============================================================================
+   CARDS, PANELS, TOOLBARS & TABLES (90% CALM — NO GRADIENTS OR NEON GLOW)
+   ============================================================================ */
+.table-toolbar,
+.rec-toolbar {
+  background: transparent !important;
+  border-bottom: 1px solid var(--bd-border) !important;
+}
+
+.rec-view-switcher,
+.rec-pagesize-wrap,
+.dash-pipeline-track,
+.cal-cell,
+.cal-day-detail {
+  background: var(--bd-bg) !important;
+  border: 1px solid var(--bd-border) !important;
+  color: var(--bd-text) !important;
+}
+
+.cal-detail-row {
+  background: var(--bd-card) !important;
+  border: 1px solid var(--bd-border) !important;
+  color: var(--bd-text) !important;
+}
+
+.cal-cell.is-empty {
+  background: transparent !important;
+  border-color: transparent !important;
+}
+
+.dashboard-sync-pill,
+.rec-title-badge,
+.dash-legend-pill,
+.rec-search-clear,
+.rec-search-help-btn,
+.rec-parsed-pill {
+  background: var(--bd-pill-bg) !important;
+  border: 1px solid var(--bd-border) !important;
+  color: var(--bd-text-muted) !important;
+}
+
+.rec-title-badge,
+.rec-meta-pill strong,
+.rec-select-compact {
+  color: var(--bd-accent) !important;
+}
+
+.modal-header,
+.modal-footer,
+.sch-form-panel {
+  background: var(--bd-bg-elev) !important;
+  border-color: var(--bd-border) !important;
+  color: var(--bd-text) !important;
+}
+
+.modal-body {
+  background: var(--bd-card) !important;
+  color: var(--bd-text) !important;
+}
+
+.modal-close-btn {
+  color: var(--bd-text-muted) !important;
+}
+
+.modal-close-btn:hover {
+  color: var(--bd-text) !important;
+}
+
+[data-theme="light"] .data-table td strong,
+[data-theme="light"] .data-table td div,
+[data-theme="light"] .rec-period-chip strong,
+[data-theme="light"] .rec-help-title,
+[data-theme="light"] .rec-help-grid,
+[data-theme="light"] .appr-history-head h4 {
+  color: var(--bd-text) !important;
+}
+
+[data-theme="light"] .rec-help-grid code {
+  background: var(--bd-pill-bg) !important;
+  color: var(--bd-accent) !important;
+  border-color: var(--bd-border) !important;
+}
+
+[data-theme="light"] .rec-empty-state {
+  background: var(--bd-bg) !important;
+  border-color: var(--bd-border-str) !important;
+}
+.table-card,
+.rec-main-shell,
+.rec-timeline-panel,
+.dash-pipeline-card,
+.panel-card,
+.appr-history-panel,
+.rec-detail-drawer,
+.rec-drawer-head,
+.rec-drawer-foot,
+.cmd-palette-dialog,
+.hdr-notif-dropdown,
+.rec-search-help-pop,
+.modal-dialog {
+  background: var(--bd-card) !important;
+  color: var(--bd-text) !important;
+  border: 1px solid var(--bd-border) !important;
+  box-shadow: var(--bd-shadow) !important;
+}
+
+.rec-timeline-bars,
+.rec-card-amount-box,
+.rec-card-timeline,
+.appr-hkpi {
+  background: var(--bd-bg) !important;
+  border-color: var(--bd-border) !important;
+}
+
+/* Flatten colorful 3D KPI cards into calm accounting cards */
+.rec-kpi-card,
+.rec-kpi-card.theme-blue,
+.rec-kpi-card.theme-emerald,
+.rec-kpi-card.theme-purple,
+.rec-kpi-card.theme-amber,
+.rec-kpi-card.theme-coral {
+  background: var(--bd-card) !important;
+  color: var(--bd-text) !important;
+  border: 1px solid var(--bd-border) !important;
+  box-shadow: var(--bd-shadow) !important;
+  transform: none !important;
+}
+
+.rec-kpi-card::before {
+  display: none !important;
+}
+
+.rec-kpi-card:hover {
+  border-color: var(--bd-accent) !important;
+  transform: translateY(-2px) !important;
+}
+
+.rec-kpi-icon {
+  background: var(--bd-pill-bg) !important;
+  border: 1px solid var(--bd-border) !important;
+  color: var(--bd-accent) !important;
+  box-shadow: none !important;
+}
+
+.rec-kpi-label,
+.rec-kpi-sub {
+  color: var(--bd-text-muted) !important;
+  opacity: 1 !important;
+}
+
+.rec-kpi-value {
+  color: var(--bd-text) !important;
+}
+
+/* Calm 3D Cards (no rainbow category glows) */
+.rec-3d-card {
+  background: var(--bd-card) !important;
+  border: 1px solid var(--bd-border) !important;
+  box-shadow: var(--bd-shadow) !important;
+  color: var(--bd-text) !important;
+}
+
+.rec-3d-card::before,
+.rec-3d-card::after,
+.rec-card-topbar,
+.rec-card-ambient {
+  display: none !important;
+}
+
+.rec-3d-card:hover {
+  transform: translateY(-2px) !important;
+  border-color: var(--bd-accent) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14) !important;
+}
+
+.rec-card-title,
+.rec-amount-val,
+.rec-detail-v {
+  color: var(--bd-text) !important;
+  text-shadow: none !important;
+}
+
+.rec-card-cat-pill,
+.rec-card-icon-orb,
+.rec-uid-chip,
+.rec-meta-pill,
+.rec-chip-btn {
+  background: var(--bd-pill-bg) !important;
+  color: var(--bd-text-muted) !important;
+  border: 1px solid var(--bd-border) !important;
+}
+
+/* ============================================================================
+   BUTTONS, INPUTS & ACTIVE STATES
+   ============================================================================ */
+.btn-primary,
+.rec-btn-glow,
+.rec-action-gen,
+.rec-view-btn.active,
+.rec-page-btn.active,
+.appr-range-btn.active,
+.dash-legend-pill.active,
+.nav-link.active {
+  background: var(--bd-accent) !important;
+  color: var(--bd-accent-fg) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.btn-secondary,
+.rec-btn-glass,
+.rec-action-edit,
+.rec-view-btn,
+.rec-page-btn,
+.appr-range-btn,
+.hdr-toggle-btn,
+.hdr-icon-btn,
+.hdr-cmd-btn,
+.hdr-unified-status,
+.hdr-user-pill {
+  background: var(--bd-card) !important;
+  color: var(--bd-text) !important;
+  border: 1px solid var(--bd-border) !important;
+  box-shadow: none !important;
+}
+
+.nav-link {
+  color: var(--bd-text-muted) !important;
+}
+
+.nav-link:hover {
+  background: var(--bd-pill-bg) !important;
+  color: var(--bd-text) !important;
+}
+
+.form-control,
+.form-select,
+.search-input,
+.rec-select {
+  background: var(--bd-input-bg) !important;
+  color: var(--bd-text) !important;
+  border: 1px solid var(--bd-border-str) !important;
+}
+
+.form-control:focus,
+.form-select:focus,
+.search-input:focus {
+  border-color: var(--bd-accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--bd-accent) 22%, transparent) !important;
+}
+
+.data-table th {
+  background: var(--bd-bg-elev) !important;
+  color: var(--bd-text-muted) !important;
+  border-bottom: 1px solid var(--bd-border) !important;
+}
+
+.data-table td {
+  color: var(--bd-text) !important;
+  border-bottom: 1px solid var(--bd-border) !important;
+}
+
+.data-table tbody tr:hover {
+  background: var(--bd-card-hover) !important;
+}
+
+.rec-table-accent-cell {
+  border-left: none !important;
+}
+
+/* ============================================================================
+   SEMANTIC STATUS COLORS (STRICTLY PAID / DUE SOON / OVERDUE / SCHEDULED)
+   ============================================================================ */
+.rec-tbar-fill.is-upcoming { background: var(--bd-scheduled) !important; }
+.rec-tbar-fill.is-soon     { background: var(--bd-due-soon) !important; }
+.rec-tbar-fill.is-overdue  { background: var(--bd-overdue) !important; }
+
+.badge-paid,
+.rec-status-pill.is-active {
+  background: color-mix(in srgb, var(--bd-paid) 14%, transparent) !important;
+  color: var(--bd-paid) !important;
+  border: 1px solid color-mix(in srgb, var(--bd-paid) 35%, transparent) !important;
+}
+
+.badge-incomplete,
+.badge-pending,
+.rec-status-pill.is-paused {
+  background: color-mix(in srgb, var(--bd-due-soon) 14%, transparent) !important;
+  color: var(--bd-due-soon) !important;
+  border: 1px solid color-mix(in srgb, var(--bd-due-soon) 35%, transparent) !important;
+}
+
+.badge-rejected,
+.badge-returned {
+  background: color-mix(in srgb, var(--bd-overdue) 14%, transparent) !important;
+  color: var(--bd-overdue) !important;
+  border: 1px solid color-mix(in srgb, var(--bd-overdue) 35%, transparent) !important;
+}
+
+.badge-approved,
+.badge-partial {
+  background: color-mix(in srgb, var(--bd-scheduled) 14%, transparent) !important;
+  color: var(--bd-scheduled) !important;
+  border: 1px solid color-mix(in srgb, var(--bd-scheduled) 35%, transparent) !important;
+}
+
+.badge-draft {
+  background: var(--bd-pill-bg) !important;
+  color: var(--bd-text-muted) !important;
+  border: 1px solid var(--bd-border) !important;
+}
+
+/* Light-mode text fixes for inline light colors */
+[data-theme="light"] .hdr-era-pill {
+  background: color-mix(in srgb, var(--bd-accent) 12%, transparent) !important;
+  color: var(--bd-accent) !important;
+  border-color: color-mix(in srgb, var(--bd-accent) 35%, transparent) !important;
+}
+
+[data-theme="light"] .cmd-item-title,
+[data-theme="light"] .notif-dd-head {
+  color: var(--bd-text) !important;
+}
+
+[data-theme="light"] .cmd-item-sub,
+[data-theme="light"] .notif-dd-desc {
+  color: var(--bd-text-muted) !important;
+}
+
+[data-theme="light"] .rec-tbar-col[data-tip]:hover::after,
+[data-theme="light"] body.sidebar-collapsed .nav-link[data-tooltip]:hover::after {
+  background: var(--bd-card) !important;
+  color: var(--bd-text) !important;
+  border-color: var(--bd-border-str) !important;
+}
+
+/* Legacy KPI Cards, Era AI & Inputs in both Dark & Light */
+.kpi-card {
+  background: var(--bd-card) !important;
+  border: 1px solid var(--bd-border) !important;
+  box-shadow: var(--bd-shadow) !important;
+  color: var(--bd-text) !important;
+}
+
+.kpi-title,
+.kpi-subtext {
+  color: var(--bd-text-muted) !important;
+}
+
+.kpi-value {
+  color: var(--bd-text) !important;
+}
+
+.era-msg-bubble,
+.era-input-dock,
+.era-input-wrapper {
+  background: var(--bd-card) !important;
+  border-color: var(--bd-border) !important;
+  color: var(--bd-text) !important;
+}
+
+.era-msg-content,
+.era-msg-content p,
+.era-msg-content strong,
+.era-msg-list li {
+  color: var(--bd-text) !important;
+}
+
+.era-msg-time {
+  color: var(--bd-text-muted) !important;
+}
+
+.search-icon {
+  color: var(--bd-text-muted) !important;
+}
+

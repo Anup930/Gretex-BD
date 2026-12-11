@@ -41,7 +41,14 @@
   --status-partial-text:  #0f766e;
   --status-partial-bg:    #ccfbf1;
 
-  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --bg-canvas: #0E1424;
+  --panel-bg:  #172036;
+  --text-main: #E8ECF4;
+  --accent:    #7C8CFF;
+  --due-soon:  #F5B544;
+  --overdue:   #FF6B6B;
+
+  --font-family: "Manrope", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
@@ -58,15 +65,20 @@
 
 body {
   font-family: var(--font-family);
-  background: radial-gradient(circle at 12% 15%, rgba(30, 58, 138, 0.4) 0%, transparent 55%),
-              radial-gradient(circle at 88% 85%, rgba(13, 148, 136, 0.3) 0%, transparent 55%),
-              radial-gradient(circle at 50% 50%, rgba(15, 23, 42, 0.98) 0%, #070b14 100%);
-  background-attachment: fixed;
-  color: #f1f5f9;
+  background: var(--bg-canvas);
+  color: var(--text-main);
   line-height: 1.5;
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+}
+
+.tabular-nums,
+.data-table td,
+.rec-amount-val,
+.rec-kpi-value,
+.rec-tbar-val {
+  font-variant-numeric: tabular-nums;
 }
 
 /* ===================================================================
@@ -6685,6 +6697,315 @@ body.sidebar-collapsed .sidebar-signout-btn {
 .appr-hkpi strong {
   font-size: 0.82rem;
   color: #f8fafc;
+}
+
+/* ============================================================================
+   FLAT NAVY THEME OVERRIDES, TIMELINE BAR CHART & RIGHT-SIDE DRAWER
+   ============================================================================ */
+.app-header {
+  background: #0E1424;
+  border-bottom: 1px solid rgba(232, 236, 244, 0.08);
+  box-shadow: none;
+}
+
+.app-sidebar {
+  background: #0E1424;
+  border-right: 1px solid rgba(232, 236, 244, 0.08);
+}
+
+.table-card,
+.rec-main-shell,
+.dash-pipeline-card {
+  background: var(--panel-bg) !important;
+  border: 1px solid rgba(232, 236, 244, 0.09) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25) !important;
+}
+
+.hdr-unified-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.28rem 0.68rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(232, 236, 244, 0.14);
+  background: var(--panel-bg);
+  color: var(--text-main);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.2s ease;
+}
+
+.hdr-unified-status:hover {
+  border-color: var(--accent);
+}
+
+.hdr-era-pill {
+  background: rgba(124, 140, 255, 0.16) !important;
+  border: 1px solid rgba(124, 140, 255, 0.42) !important;
+  color: #E8ECF4 !important;
+  box-shadow: none !important;
+}
+
+.hdr-era-pill:hover {
+  background: var(--accent) !important;
+  color: #0E1424 !important;
+}
+
+/* Monthly Due Timeline Bar Chart */
+.rec-timeline-panel {
+  background: var(--panel-bg);
+  border: 1px solid rgba(232, 236, 244, 0.1);
+  border-radius: 14px;
+  padding: 1rem 1.2rem;
+  margin-bottom: 1.15rem;
+}
+
+.rec-timeline-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.rec-timeline-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+.rec-timeline-total {
+  font-size: 1.45rem;
+  font-weight: 800;
+  color: var(--text-main);
+  margin-top: 0.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.rec-timeline-sub {
+  font-size: 0.75rem;
+  color: #94a3b8;
+  margin-top: 0.15rem;
+}
+
+.rec-timeline-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  font-size: 0.72rem;
+  color: #cbd5e1;
+}
+
+.rec-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.rec-leg-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.rec-timeline-bars {
+  display: grid;
+  grid-template-columns: repeat(31, minmax(0, 1fr));
+  gap: 4px;
+  align-items: end;
+  height: 112px;
+  padding: 0.65rem 0.4rem 0.25rem;
+  background: #0E1424;
+  border-radius: 10px;
+  border: 1px solid rgba(232, 236, 244, 0.07);
+}
+
+.rec-tbar-col {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.rec-tbar-track {
+  width: 100%;
+  max-width: 18px;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.rec-tbar-fill {
+  width: 100%;
+  border-radius: 4px 4px 2px 2px;
+  background: rgba(232, 236, 244, 0.08);
+  transition: transform 0.18s ease, filter 0.18s ease, height 0.3s ease;
+  min-height: 4px;
+}
+
+.rec-tbar-fill.is-upcoming { background: var(--accent); }
+.rec-tbar-fill.is-soon { background: var(--due-soon); }
+.rec-tbar-fill.is-overdue { background: var(--overdue); }
+
+.rec-tbar-col:hover .rec-tbar-fill {
+  filter: brightness(1.18);
+  transform: scaleY(1.04);
+}
+
+.rec-tbar-col.active .rec-tbar-fill {
+  outline: 2px solid #E8ECF4;
+  outline-offset: 1px;
+}
+
+.rec-tbar-day {
+  font-size: 0.62rem;
+  font-weight: 600;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.rec-tbar-col.is-today .rec-tbar-day {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.rec-tbar-col.active .rec-tbar-day {
+  color: #E8ECF4;
+  font-weight: 800;
+}
+
+.rec-tbar-col[data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #0E1424;
+  color: #E8ECF4;
+  border: 1px solid rgba(124, 140, 255, 0.45);
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.3rem 0.55rem;
+  border-radius: 7px;
+  white-space: nowrap;
+  z-index: 40;
+  pointer-events: none;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+
+/* Compact Table Rows */
+.rec-compact-table th {
+  font-size: 0.7rem;
+  padding: 0.6rem 0.75rem;
+  color: #94a3b8;
+  border-bottom: 1px solid rgba(232, 236, 244, 0.08);
+}
+
+.rec-compact-table td {
+  padding: 0.58rem 0.75rem;
+  font-size: 0.8rem;
+  color: var(--text-main);
+  border-bottom: 1px solid rgba(232, 236, 244, 0.06);
+}
+
+.rec-compact-table tbody tr {
+  cursor: pointer;
+}
+
+.rec-compact-table tbody tr:hover {
+  background: rgba(124, 140, 255, 0.09) !important;
+}
+
+/* Right-Side Slide-Over Drawer */
+.rec-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2200;
+  background: rgba(6, 10, 20, 0.65);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.rec-detail-drawer {
+  width: min(460px, 94vw);
+  height: 100vh;
+  background: #172036;
+  border-left: 1px solid rgba(232, 236, 244, 0.12);
+  display: flex;
+  flex-direction: column;
+  box-shadow: -16px 0 42px rgba(0, 0, 0, 0.55);
+  animation: recDrawerSlide 0.2s ease-out;
+}
+
+@keyframes recDrawerSlide {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+.rec-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1.15rem 1.25rem;
+  background: #0E1424;
+  border-bottom: 1px solid rgba(232, 236, 244, 0.09);
+}
+
+.rec-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1.15rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.rec-drawer-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid rgba(232, 236, 244, 0.07);
+  font-size: 0.82rem;
+}
+
+.rec-drawer-kv span {
+  color: #94a3b8;
+}
+
+.rec-drawer-kv strong {
+  color: #E8ECF4;
+  text-align: right;
+}
+
+.rec-drawer-foot {
+  padding: 1rem 1.25rem;
+  background: #0E1424;
+  border-top: 1px solid rgba(232, 236, 244, 0.09);
+  display: flex;
+  gap: 0.65rem;
+}
+
+@media (max-width: 768px) {
+  .rec-timeline-bars {
+    overflow-x: auto;
+    grid-template-columns: repeat(31, 18px);
+  }
 }
 
 
